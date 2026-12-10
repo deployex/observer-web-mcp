@@ -32,10 +32,14 @@ class ObserverApiClient:
         *,
         auth_header_name: str | None = None,
         auth_header_value: str | None = None,
+        headers: dict[str, str] | None = None,
         timeout: float = 10.0,
     ):
         self.base_url = base_url.rstrip("/")
-        headers = {}
+        # `headers` covers pipelines that need more than one header (an identity proxy's
+        # client id and secret, a gateway key plus a role header); the single auth header is
+        # applied last, so it wins if both name the same header.
+        headers = dict(headers or {})
         if auth_header_value:
             headers[auth_header_name or "Authorization"] = auth_header_value
         self._client = httpx.AsyncClient(base_url=self.base_url, headers=headers, timeout=timeout)

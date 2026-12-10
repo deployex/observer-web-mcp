@@ -1,6 +1,6 @@
 [project]
 name = "observer-web-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP server wrapping Observer Web's read-only JSON API - process ranking, ETS/Mnesia tables, network, logs, metrics and crash dumps for any node in the cluster"
 readme = "README.md"
 license = "MIT"

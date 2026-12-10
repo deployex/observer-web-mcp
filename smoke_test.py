@@ -28,6 +28,12 @@ class FakeObserverApi(BaseHTTPRequestHandler):
             self._json(401, {"error": "unauthorized"})
             return
 
+        # A second header, as a pipeline behind an identity proxy would require - only
+        # OBSERVER_WEB_API_HEADERS can supply it.
+        if self.headers.get("X-Smoke-Role") != "engineering":
+            self._json(403, {"error": "forbidden"})
+            return
+
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
         # Plug/Phoenix path_info drops empty segments, so a trailing slash from httpx's
@@ -68,6 +74,7 @@ async def main() -> None:
         **os.environ,
         "OBSERVER_WEB_API_URL": f"http://127.0.0.1:{port}/observer/api",
         "OBSERVER_WEB_API_AUTH_HEADER": "Bearer smoke-token",
+        "OBSERVER_WEB_API_HEADERS": json.dumps({"X-Smoke-Role": "engineering"}),
     }
     params = StdioServerParameters(
         command=sys.executable,
