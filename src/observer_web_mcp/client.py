@@ -82,8 +82,10 @@ class ObserverApiClient:
     ) -> dict:
         return await self._request("/processes", {"node": node, "sort_by": sort_by, "limit": limit})
 
-    async def get_ets(self, node: str | None = None) -> dict:
-        return await self._request("/ets", {"node": node})
+    async def get_ets(
+        self, node: str | None = None, sort_by: str | None = None, limit: int | None = None
+    ) -> dict:
+        return await self._request("/ets", {"node": node, "sort_by": sort_by, "limit": limit})
 
     async def get_mnesia(self, node: str | None = None, limit: int | None = None) -> dict:
         return await self._request("/mnesia", {"node": node, "limit": limit})
@@ -102,7 +104,21 @@ class ObserverApiClient:
     async def get_apps(self, node: str | None = None) -> dict:
         return await self._request("/apps", {"node": node})
 
+    async def get_apps_tree(
+        self,
+        app: str,
+        node: str | None = None,
+        depth: int | None = None,
+        limit: int | None = None,
+    ) -> dict:
+        return await self._request(
+            "/apps/tree", {"node": node, "app": app, "depth": depth, "limit": limit}
+        )
+
     # -- Cluster-wide resources (no `node` parameter) --------------------------
+
+    async def get_process(self, pid: str) -> dict:
+        return await self._request("/process", {"pid": pid})
 
     async def get_metrics(self) -> dict:
         return await self._request("/metrics")

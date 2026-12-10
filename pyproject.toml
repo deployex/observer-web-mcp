@@ -1,7 +1,7 @@
 [project]
 name = "observer-web-mcp"
-version = "0.2.0"
-description = "MCP server wrapping Observer Web's read-only JSON API - process ranking, ETS/Mnesia tables, network, logs, metrics and crash dumps for any node in the cluster"
+version = "0.3.0"
+description = "MCP server wrapping Observer Web's read-only JSON API - processes, ETS/Mnesia tables, network, logs, metrics, supervision trees and crash dumps for any node in the cluster"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
@@ -21,6 +21,7 @@ observer-web-mcp = "observer_web_mcp.server:main"
 dev = [
   "pytest>=8",
   "pytest-asyncio>=0.24",
+  "pyyaml>=6",
 ]
 
 [build-system]

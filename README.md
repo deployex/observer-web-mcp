@@ -2,8 +2,8 @@
 
 An MCP server that wraps [Observer Web](https://github.com/deployex/observer_web)'s read-only
 [JSON API](https://github.com/deployex/observer_web/blob/main/lib/web/api.ex), so an agent can
-inspect a running cluster - processes, ETS/Mnesia tables, network, logs, metrics, applications
-and crash dumps - without the dashboard.
+inspect a running cluster - processes, ETS/Mnesia tables, network, logs, metrics, applications,
+their supervision trees and crash dumps - without the dashboard.
 
 ## Why
 
@@ -97,12 +97,14 @@ echoes the value.
 | `get_index` | `GET /` | No |
 | `get_system` | `GET /system` | Yes |
 | `get_processes` | `GET /processes` | Yes |
+| `get_process` | `GET /process` | No - a pid already identifies its node |
 | `get_ets` | `GET /ets` | Yes |
 | `get_mnesia` | `GET /mnesia` | Yes |
 | `get_network` | `GET /network` | Yes |
 | `get_logs` | `GET /logs` | Yes |
 | `get_logs_tail` | `GET /logs/tail` | Yes |
 | `get_apps` | `GET /apps` | Yes |
+| `get_apps_tree` | `GET /apps/tree` | Yes |
 | `get_metrics` | `GET /metrics` | No - lists across every service in the cluster |
 | `get_metrics_data` | `GET /metrics/data` | No - its `node` argument is a `service` value from `get_metrics`, not a cluster node |
 | `get_crashdump` | `GET /crashdump` | No - always the API's own host |
@@ -110,6 +112,10 @@ echoes the value.
 A tool's docstring, visible to the MCP client, carries the same detail `Observer.Web.Api`'s own
 module doc gives each resource.
 The OpenAPI document remains the source of truth for the HTTP shape underneath.
+
+`get_process`, `get_apps_tree` and the `sort_by`/`limit` arguments of `get_ets` need an
+Observer Web release whose `get_index` lists `process` under `endpoints`.
+Against an older release the two tools fail with a 404 and `get_ets` returns every table.
 
 ## What this does not do (yet)
 
@@ -129,6 +135,13 @@ uv run pytest
 
 Tests mock the JSON API's HTTP responses with `httpx.MockTransport` - no real Observer Web
 mount is needed to run them.
+
+`tests/openapi.yaml` is a copy of Observer Web's
+[OpenAPI document](https://github.com/deployex/observer_web/blob/main/guides/openapi.yaml),
+and `tests/test_openapi.py` fails when the tools and that copy disagree: a path without a
+tool, a tool without a path, or a query parameter a tool doesn't take or doesn't send.
+When the API changes, replace the copy with the new document and the failing tests list
+what this server still has to catch up on.
 
 `smoke_test.py` is a separate, manual end-to-end check: it starts the real server over stdio, a
 fake JSON API over plain HTTP, and a real MCP client, then calls `list_tools` and a few tools
