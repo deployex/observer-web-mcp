@@ -11,6 +11,8 @@ from typing import Any
 
 import httpx
 
+_MAX_ERROR_DETAIL = 300
+
 
 class ObserverApiError(Exception):
     """A non-2xx response from the API, or a transport failure reaching it."""
@@ -115,7 +117,7 @@ class ObserverApiClient:
             "/apps/tree", {"node": node, "app": app, "depth": depth, "limit": limit}
         )
 
-    # -- Cluster-wide resources (no `node` parameter) --------------------------
+    # -- Resources with no `node` parameter: a single process, or cluster-wide --
 
     async def get_process(self, pid: str) -> dict:
         return await self._request("/process", {"pid": pid})
@@ -141,5 +143,7 @@ def _error_detail(response: httpx.Response) -> str:
         if payload.get("reason"):
             detail = f"{detail}: {payload['reason']}"
     except (ValueError, AttributeError, TypeError):
-        detail = response.text or response.reason_phrase
+        # A route the mount doesn't have answers with the host application's own error
+        # page, which can be a large HTML document - keep only its start.
+        detail = (response.text or response.reason_phrase)[:_MAX_ERROR_DETAIL]
     return f"{response.status_code}: {detail}"

@@ -177,26 +177,27 @@ async def get_apps_tree(
     name from `get_apps`. `depth` is how many levels below the root are expanded (default 3,
     capped at 20) and `limit` how many children are listed per node (default 50, capped at
     1000); a node's `children_count` is always the real number, so a larger count than
-    listed children means the tree was cut there. A node's `id` is a pid `get_process`
-    accepts."""
+    listed children means the tree was cut there. A node's `kind` is "application",
+    "supervisor", "process", "port" or "reference"; for the first three its `id` is a pid
+    `get_process` accepts."""
     return await _get_client().get_apps_tree(app, node, depth, limit)
 
 
 # ---------------------------------------------------------------------------
-# Cluster-wide resources - no `node` argument
+# Resources with no `node` argument - a single process, or cluster-wide
 # ---------------------------------------------------------------------------
 
 
 @mcp.tool()
 async def get_process(pid: str) -> dict:
-    """One process in detail: names, status, message queue length, memory breakdown, and the
-    processes and ports it links to or monitors. `pid` comes from `get_processes` or
-    `get_apps_tree` and already identifies its node, so there is no `node` argument;
+    """One process in detail: names, status, message queue length, memory breakdown, and
+    its relations (group leader, ancestors, links, monitors, monitored by). `pid` comes from
+    `get_processes` or `get_apps_tree` and already identifies its node, so there is no
+    `node` argument;
     "#PID<0.123.0>", "<0.123.0>" and "0.123.0" are all accepted. The process's state,
     dictionary and messages are never read or returned. A 404 means the process has exited
     or its node left the cluster - expected for short-lived processes."""
     return await _get_client().get_process(pid)
-
 
 
 @mcp.tool()
@@ -216,7 +217,7 @@ async def get_metrics_data(
     """One service's time series for one metric key, both from `get_metrics` - `node` there
     is a `service` value, not one of the cluster's distributed node names. `from_minutes` is
     minutes of history (default 15, capped at 10080, a week). `order` is "asc" (default) or
-    "desc". An empty `data` list with a `hint` means the host application keeps no metric
+    "desc". An empty `points` list with a `hint` means the host application keeps no metric
     history (`data_retention_period` is not configured), so asking for a longer window won't
     help."""
     return await _get_client().get_metrics_data(node, key, from_minutes, order)
