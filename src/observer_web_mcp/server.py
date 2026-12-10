@@ -15,11 +15,16 @@ Configuration is through environment variables, read once at startup:
   already uses - so this is sent as-is rather than assumed to be a bearer token.
 - OBSERVER_WEB_API_AUTH_HEADER_NAME (default "Authorization"): which header carries that
   value, for a pipeline that doesn't use Authorization.
+- OBSERVER_WEB_API_HEADERS (optional): a JSON object of extra headers sent with every
+  request, e.g. '{"CF-Access-Client-Id": "...", "CF-Access-Client-Secret": "..."}', for a
+  pipeline that needs more than one header. Names and values must be strings. If it names the
+  same header as OBSERVER_WEB_API_AUTH_HEADER_NAME, the auth header wins.
 - OBSERVER_WEB_API_TIMEOUT (default "10.0"): per-request timeout, in seconds.
 """
 
 from __future__ import annotations
 
+import json
 import os
 
 from mcp.server.fastmcp import FastMCP
@@ -38,8 +43,31 @@ def _build_client() -> ObserverApiClient:
         url,
         auth_header_name=os.environ.get("OBSERVER_WEB_API_AUTH_HEADER_NAME"),
         auth_header_value=os.environ.get("OBSERVER_WEB_API_AUTH_HEADER"),
+        headers=_parse_headers(os.environ.get("OBSERVER_WEB_API_HEADERS")),
         timeout=timeout,
     )
+
+
+def _parse_headers(raw: str | None) -> dict[str, str]:
+    """Parses OBSERVER_WEB_API_HEADERS. Errors never echo the value, since it holds secrets."""
+    if not raw or not raw.strip():
+        return {}
+
+    try:
+        headers = json.loads(raw)
+    except ValueError:
+        raise ValueError("OBSERVER_WEB_API_HEADERS is not valid JSON") from None
+
+    if not isinstance(headers, dict):
+        raise ValueError("OBSERVER_WEB_API_HEADERS must be a JSON object of header names to values")
+
+    for name, value in headers.items():
+        if not name or not isinstance(value, str):
+            raise ValueError(
+                "OBSERVER_WEB_API_HEADERS must map non-empty header names to string values"
+            )
+
+    return headers
 
 
 def _get_client() -> ObserverApiClient:

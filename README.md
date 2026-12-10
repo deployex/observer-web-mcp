@@ -65,12 +65,30 @@ Desktop's `claude_desktop_config.json`:
 | `OBSERVER_WEB_API_URL` | No | `http://localhost:4000/observer/api` | The mount's base URL, including whatever path prefix the host application chose. |
 | `OBSERVER_WEB_API_AUTH_HEADER` | No | - | The full value of the header the mount's auth pipeline expects, e.g. `Bearer <token>` or `Basic <base64>`. Omit it if the mount needs none, such as in local development. |
 | `OBSERVER_WEB_API_AUTH_HEADER_NAME` | No | `Authorization` | Which header carries that value, for a pipeline that doesn't use `Authorization`. |
+| `OBSERVER_WEB_API_HEADERS` | No | - | A JSON object of extra headers sent with every request, for a pipeline that needs more than one. Names and values must be strings. |
 | `OBSERVER_WEB_API_TIMEOUT` | No | `10.0` | Per-request timeout, in seconds. |
 
 `OBSERVER_WEB_API_AUTH_HEADER` is sent as-is rather than assumed to be a bearer token, because
 the API itself carries no authentication: the installation guide has it mounted behind
 "whatever pipeline carries your API authentication", which could be a bearer token, Basic Auth,
 or a custom scheme entirely.
+
+If the pipeline needs more than one header - an identity proxy's client id and secret, or a
+gateway key plus a role header - put them all in `OBSERVER_WEB_API_HEADERS` as a JSON object:
+
+```json
+{
+  "env": {
+    "OBSERVER_WEB_API_URL": "https://my-app.example.com/observer/api",
+    "OBSERVER_WEB_API_HEADERS": "{\"CF-Access-Client-Id\": \"<id>\", \"CF-Access-Client-Secret\": \"<secret>\"}"
+  }
+}
+```
+
+Both variables can be set together; if they name the same header, `OBSERVER_WEB_API_AUTH_HEADER`
+wins.
+A malformed `OBSERVER_WEB_API_HEADERS` fails the first tool call with an error that never
+echoes the value.
 
 ## Tools
 

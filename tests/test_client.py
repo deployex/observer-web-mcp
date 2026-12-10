@@ -149,3 +149,36 @@ async def test_a_custom_auth_header_name_is_honoured():
     await client.get_index()
 
     assert seen["x-api-key"] == "secret"
+
+
+async def test_extra_headers_are_sent_with_every_request():
+    client = ObserverApiClient(
+        "http://localhost:4000/observer/api",
+        headers={"CF-Access-Client-Id": "my-id", "CF-Access-Client-Secret": "my-secret"},
+    )
+
+    assert client._client.headers["CF-Access-Client-Id"] == "my-id"
+    assert client._client.headers["CF-Access-Client-Secret"] == "my-secret"
+    assert "Authorization" not in client._client.headers
+
+
+async def test_extra_headers_and_the_auth_header_are_combined():
+    client = ObserverApiClient(
+        "http://localhost:4000/observer/api",
+        auth_header_value="Bearer my-token",
+        headers={"X-Role": "engineering"},
+    )
+
+    assert client._client.headers["Authorization"] == "Bearer my-token"
+    assert client._client.headers["X-Role"] == "engineering"
+
+
+async def test_the_auth_header_wins_over_an_extra_header_of_the_same_name():
+    client = ObserverApiClient(
+        "http://localhost:4000/observer/api",
+        auth_header_name="X-Api-Key",
+        auth_header_value="from-auth-header",
+        headers={"X-Api-Key": "from-extra-headers"},
+    )
+
+    assert client._client.headers["X-Api-Key"] == "from-auth-header"
