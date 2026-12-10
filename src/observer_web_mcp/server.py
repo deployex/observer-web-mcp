@@ -2,8 +2,8 @@
 
 Exposes every resource of `Observer.Web.Api`
 (https://github.com/deployex/observer_web/blob/main/lib/web/api.ex) as an MCP tool, one to
-one - process ranking, ETS/Mnesia tables, network, logs, metrics, running applications and
-crash dumps for any node the API's host can see.
+one - process ranking and detail, ETS/Mnesia tables, network, logs, metrics, running
+applications, their supervision trees and crash dumps for any node the API's host can see.
 
 Configuration is through environment variables, read once at startup:
 
@@ -85,7 +85,10 @@ def _get_client() -> ObserverApiClient:
 @mcp.tool()
 async def get_index() -> dict:
     """Available endpoints and every node currently visible in the cluster - a value from
-    `nodes` is what every other tool's `node` argument accepts."""
+    `nodes` is what every other tool's `node` argument accepts. `version` is the Observer Web
+    release serving the mount (absent on older releases). `get_process` and `get_apps_tree`
+    need a release that lists `process` under `endpoints`; on an older one they fail with a
+    404."""
     return await _get_client().get_index()
 
 
@@ -111,9 +114,15 @@ async def get_processes(
 
 
 @mcp.tool()
-async def get_ets(node: str | None = None) -> dict:
-    """Every ETS table on one node, with size, memory and owner metadata."""
-    return await _get_client().get_ets(node)
+async def get_ets(
+    node: str | None = None, sort_by: str | None = None, limit: int | None = None
+) -> dict:
+    """ETS tables on one node, with size, memory and owner metadata. Without `sort_by` and
+    `limit` every table is returned in the node's own order, which can be thousands of rows.
+    Pass `limit` (capped at 1000) to get only the largest, ranked by `sort_by`: "memory" (the
+    default) or "size" (row count). `total` is always the number of tables on the node. An
+    older Observer Web release ignores both arguments and returns every table."""
+    return await _get_client().get_ets(node, sort_by, limit)
 
 
 @mcp.tool()
@@ -137,7 +146,9 @@ async def get_network(node: str | None = None, limit: int | None = None) -> dict
 async def get_logs(node: str | None = None) -> dict:
     """One node's file-backed `:logger` handlers. Handlers without a file
     (console/standard_io) are omitted. A handler's `file` is the exact value to pass to
-    `get_logs_tail`."""
+    `get_logs_tail`. An empty `handlers` list comes with a `hint`: the node logs somewhere
+    else (usually stdout), so there is nothing to tail - not an error, and not worth
+    retrying."""
     return await _get_client().get_logs(node)
 
 
@@ -152,13 +163,41 @@ async def get_logs_tail(file: str, node: str | None = None, max_bytes: int | Non
 
 @mcp.tool()
 async def get_apps(node: str | None = None) -> dict:
-    """Running OTP applications on one node, with description and version."""
+    """Running OTP applications on one node, with description and version. An application's
+    name is what `get_apps_tree` accepts as `app`."""
     return await _get_client().get_apps(node)
 
 
+@mcp.tool()
+async def get_apps_tree(
+    app: str, node: str | None = None, depth: int | None = None, limit: int | None = None
+) -> dict:
+    """One running application's supervision tree: the application master, its supervisors
+    and workers, plus the ports and processes each worker links to or monitors. `app` is a
+    name from `get_apps`. `depth` is how many levels below the root are expanded (default 3,
+    capped at 20) and `limit` how many children are listed per node (default 50, capped at
+    1000); a node's `children_count` is always the real number, so a larger count than
+    listed children means the tree was cut there. A node's `kind` is "application",
+    "supervisor", "process", "port" or "reference"; for the first three its `id` is a pid
+    `get_process` accepts."""
+    return await _get_client().get_apps_tree(app, node, depth, limit)
+
+
 # ---------------------------------------------------------------------------
-# Cluster-wide resources - no `node` argument
+# Resources with no `node` argument - a single process, or cluster-wide
 # ---------------------------------------------------------------------------
+
+
+@mcp.tool()
+async def get_process(pid: str) -> dict:
+    """One process in detail: names, status, message queue length, memory breakdown, and
+    its relations (group leader, ancestors, links, monitors, monitored by). `pid` comes from
+    `get_processes` or `get_apps_tree` and already identifies its node, so there is no
+    `node` argument;
+    "#PID<0.123.0>", "<0.123.0>" and "0.123.0" are all accepted. The process's state,
+    dictionary and messages are never read or returned. A 404 means the process has exited
+    or its node left the cluster - expected for short-lived processes."""
+    return await _get_client().get_process(pid)
 
 
 @mcp.tool()
@@ -178,7 +217,9 @@ async def get_metrics_data(
     """One service's time series for one metric key, both from `get_metrics` - `node` there
     is a `service` value, not one of the cluster's distributed node names. `from_minutes` is
     minutes of history (default 15, capped at 10080, a week). `order` is "asc" (default) or
-    "desc"."""
+    "desc". An empty `points` list with a `hint` means the host application keeps no metric
+    history (`data_retention_period` is not configured), so asking for a longer window won't
+    help."""
     return await _get_client().get_metrics_data(node, key, from_minutes, order)
 
 
@@ -188,7 +229,7 @@ async def get_crashdump() -> dict:
     first - unlike every other tool here, this never takes a `node` argument: dumps are only
     ever read from the host the API is mounted on, never fetched from a remote node.
     `configured: false` with an empty `dumps` list means no directory is configured, the
-    feature's off state rather than an error."""
+    feature's off state rather than an error; the `hint` says which setting turns it on."""
     return await _get_client().get_crashdump()
 
 

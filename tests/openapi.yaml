@@ -1,0 +1,1054 @@
+openapi: 3.1.0
+info:
+  title: Observer Web JSON API
+  version: "1.1"
+  description: |
+    A read-only JSON API over the same collectors Observer Web's dashboard pages use: process
+    ranking, ETS/Mnesia tables, network endpoints, running applications and system info for any
+    node in the cluster.
+
+    The API is opt-in and mounted separately from the dashboard, with `observer_api/2` in
+    `Observer.Web.Router`. It carries no authentication or transport of its own - mount it
+    behind whatever pipeline enforces your application's own API authentication, and access
+    control beyond that goes through the same `Observer.Web.Resolver` behaviour the dashboard
+    uses: a `{:forbidden, _}` access renders every path below as 403, a `:read_only` or `:all`
+    access is otherwise accepted since every endpoint here only reads.
+
+    Most paths accept an optional `node` query parameter (any node currently visible in the
+    cluster; anything else is a 404) and default to the node the API is mounted on. The
+    exceptions say so in their own description.
+
+    A `hint` property appears only on an empty result whose cause is configuration rather
+    than the system being quiet. It is prose for whoever reads the response, not a stable
+    identifier.
+  license:
+    name: MIT
+    url: https://github.com/deployex/observer_web/blob/main/LICENSE.md
+externalDocs:
+  description: Installation guide, including how to mount the API and protect it
+  url: https://github.com/deployex/observer_web/blob/main/guides/installation.md
+
+servers:
+  - url: "http://{host}:{port}{basePath}"
+    description: The path `observer_api/2` is mounted at in the host application's router.
+    variables:
+      host:
+        default: localhost
+      port:
+        default: "4000"
+      basePath:
+        default: /observer/api
+
+tags:
+  - name: discovery
+    description: Available endpoints and visible nodes
+  - name: system
+    description: Runtime info, VM limits and allocator utilization
+  - name: processes
+    description: Busiest processes, ranked, and one process in detail
+  - name: tables
+    description: ETS and Mnesia tables
+  - name: network
+    description: inet ports and NIF sockets
+  - name: logs
+    description: File-backed logger handlers and bounded file tails
+  - name: metrics
+    description: Telemetry's tracked services and their metric time series
+  - name: apps
+    description: Running OTP applications and their supervision trees
+  - name: crashdump
+    description: Crash dump files found on the dashboard's own host
+
+components:
+  parameters:
+    node:
+      name: node
+      in: query
+      required: false
+      description: >
+        A node currently visible in the cluster. Defaults to the node the API is mounted on.
+        A value that doesn't match a visible node is a 404.
+      schema:
+        type: string
+        example: "myapp@127.0.0.1"
+    limit:
+      name: limit
+      in: query
+      required: false
+      description: Falls back to 50 on an invalid value; capped at 1000.
+      schema:
+        type: integer
+        default: 50
+        maximum: 1000
+  responses:
+    Forbidden:
+      description: The resolver's access check returned `{:forbidden, _}`.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: string
+                example: forbidden
+    UnknownNode:
+      description: The `node` query parameter didn't match a visible node.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: string
+                example: unknown node
+    NodeUnreachable:
+      description: The target node didn't answer the RPC call.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: string
+                example: could not read node
+              reason:
+                type: string
+    MissingFile:
+      description: The `file` query parameter is required and wasn't given.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: string
+                example: missing file
+  schemas:
+    Process:
+      type: object
+      properties:
+        pid:
+          type: string
+          example: "#PID<0.123.0>"
+        name:
+          type: string
+          nullable: true
+        reductions:
+          type: integer
+        memory:
+          type: integer
+        message_queue_len:
+          type: integer
+        current_function:
+          type: string
+          example: "Module.function/2"
+    ProcessDetail:
+      type: object
+      description: >
+        One process in detail. Its state, process dictionary and messages are never read or
+        returned.
+      properties:
+        node:
+          type: string
+        pid:
+          type: string
+          example: "#PID<0.123.0>"
+        registered_name:
+          type: string
+          nullable: true
+          example: "MyApp.Worker"
+        label:
+          type: string
+          nullable: true
+          description: The `Process.set_label/1` label, if the process set one.
+        status:
+          type: string
+          example: waiting
+        class:
+          type: string
+          description: >
+            `supervisor`, `application`, the behaviour module reported by `:sys.get_status/2`
+            (e.g. `gen_server`), or `unknown` when the process isn't an OTP process or didn't
+            answer in time.
+          example: gen_server
+        initial_call:
+          type: string
+          example: "MyApp.Worker.init/1"
+        current_function:
+          type: string
+          example: "gen_server.loop/7"
+        priority:
+          type: string
+          example: normal
+        trap_exit:
+          type: boolean
+        message_queue_len:
+          type: integer
+        memory:
+          type: object
+          description: Sizes as reported by `Process.info/2` (`total` in bytes, the rest in words).
+          properties:
+            total:
+              type: integer
+            stack_and_heap:
+              type: integer
+            heap_size:
+              type: integer
+            stack_size:
+              type: integer
+            gc_min_heap_size:
+              type: integer
+            gc_full_sweep_after:
+              type: integer
+        relations:
+          type: object
+          properties:
+            group_leader:
+              type: string
+              nullable: true
+            ancestors:
+              type: array
+              items:
+                type: string
+            links:
+              type: array
+              nullable: true
+              items:
+                type: string
+            monitors:
+              type: array
+              nullable: true
+              items:
+                type: string
+            monitored_by:
+              type: array
+              nullable: true
+              items:
+                type: string
+    TreeNode:
+      type: object
+      properties:
+        id:
+          type: string
+          nullable: true
+          description: The pid, port or reference; a pid is a valid `pid` for `GET /process`.
+          example: "#PID<0.123.0>"
+        name:
+          type: string
+          description: Registered name, else the process label, else the bare identifier.
+        kind:
+          type: string
+          enum: [application, supervisor, process, port, reference]
+        relation:
+          type: string
+          description: >
+            How the node relates to its parent. A supervisor's children are `link`; a worker's
+            children are the ports and processes it links to, monitors or is monitored by.
+          enum: [link, monitor, monitored_by]
+        children_count:
+          type: integer
+          description: >
+            The real number of children. Greater than the length of `children` when `depth`
+            or `limit` cut the node.
+        children:
+          type: array
+          items:
+            $ref: "#/components/schemas/TreeNode"
+    EtsTable:
+      type: object
+      properties:
+        name:
+          type: string
+        handle:
+          type: string
+          description: Either the table name or `#Ref<...>`, inspected.
+        protection:
+          type: string
+          enum: [public, protected, private]
+        owner:
+          type: string
+          example: "#PID<0.123.0>"
+        owner_label:
+          type: string
+        size:
+          type: integer
+        memory:
+          type: integer
+        type:
+          type: string
+        compressed:
+          type: boolean
+    MnesiaTable:
+      type: object
+      properties:
+        name:
+          type: string
+        storage:
+          type: string
+        size:
+          type: integer
+        type:
+          type: string
+        memory:
+          type: integer
+        owner_label:
+          type: string
+        index:
+          type: array
+          description: Attribute positions (1-based) Mnesia indexes this table by.
+          items:
+            type: integer
+    Port:
+      type: object
+      properties:
+        port:
+          type: string
+          example: "#Port<0.5>"
+        name:
+          type: string
+        owner_label:
+          type: string
+        local:
+          type: string
+        remote:
+          type: string
+        recv_oct:
+          type: integer
+        send_oct:
+          type: integer
+        queue_size:
+          type: integer
+        memory:
+          type: integer
+    Socket:
+      type: object
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+        domain:
+          type: string
+        type:
+          type: string
+        protocol:
+          type: string
+        read_bytes:
+          type: integer
+        write_bytes:
+          type: integer
+    Application:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        version:
+          type: string
+    LogHandler:
+      type: object
+      properties:
+        id:
+          type: string
+          example: file_log
+        module:
+          type: string
+          example: logger_std_h
+        file:
+          type: string
+          example: "/var/log/my_app/my_app.log"
+    LogTail:
+      type: object
+      properties:
+        content:
+          type: string
+          description: >
+            The last `max_bytes` of the file. When truncated, the partial first line is
+            dropped so content always starts on a line boundary.
+        size:
+          type: integer
+          description: The file's full size in bytes, regardless of how much was read.
+        truncated?:
+          type: boolean
+          description: Whether `content` is less than the whole file.
+    MetricService:
+      type: object
+      properties:
+        service:
+          type: string
+          description: Pass as `node` to `GET /metrics/data`.
+          example: "myapp@127.0.0.1"
+        keys:
+          type: array
+          description: Pass one as `key` to `GET /metrics/data`.
+          items:
+            type: string
+          example: ["vm.memory.total", "vm.scheduler.utilization"]
+    MetricPoint:
+      type: object
+      properties:
+        timestamp:
+          type: integer
+          description: Unix timestamp, in seconds.
+        value:
+          type: number
+          nullable: true
+        unit:
+          type: string
+          nullable: true
+        tags:
+          type: object
+        measurements:
+          type: object
+    CrashDump:
+      type: object
+      properties:
+        path:
+          type: string
+          example: "/var/log/my_app/crashdumps/erl_crash.dump"
+        name:
+          type: string
+          example: erl_crash.dump
+        size:
+          type: integer
+          description: Bytes.
+        mtime:
+          type: integer
+          description: Unix timestamp, in seconds.
+
+paths:
+  /:
+    get:
+      tags: [discovery]
+      summary: Available endpoints and visible nodes
+      operationId: getIndex
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version:
+                    type: string
+                    description: >
+                      The Observer Web version serving this mount, so a client can tell which
+                      endpoints it supports. Absent before 1.1.1.
+                    example: "1.1.1"
+                  endpoints:
+                    type: array
+                    items:
+                      type: string
+                    example:
+                      [system, processes, process, ets, mnesia, network, logs, metrics, apps, crashdump]
+                  nodes:
+                    type: array
+                    items:
+                      type: string
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /system:
+    get:
+      tags: [system]
+      summary: Runtime info, VM limits and allocator utilization
+      operationId: getSystem
+      parameters:
+        - $ref: "#/components/parameters/node"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  node:
+                    type: string
+                  info:
+                    type: object
+                  limits:
+                    type: array
+                    items:
+                      type: object
+                  allocators:
+                    type: array
+                    items:
+                      type: object
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/UnknownNode"
+        "502":
+          $ref: "#/components/responses/NodeUnreachable"
+
+  /processes:
+    get:
+      tags: [processes]
+      summary: etop-style process ranking
+      operationId: getProcesses
+      parameters:
+        - $ref: "#/components/parameters/node"
+        - name: sort_by
+          in: query
+          required: false
+          description: Falls back to `reductions` on an invalid value.
+          schema:
+            type: string
+            enum: [reductions, memory, message_queue_len]
+            default: reductions
+        - $ref: "#/components/parameters/limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  node:
+                    type: string
+                  process_count:
+                    type: integer
+                  run_queue:
+                    type: integer
+                  memory:
+                    type: object
+                    description: Byte counts per allocator area, e.g. `total`, `processes`, `atom`.
+                    additionalProperties:
+                      type: integer
+                    example:
+                      total: 52428800
+                      processes: 10485760
+                      atom: 524288
+                  sort_by:
+                    type: string
+                  processes:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Process"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/UnknownNode"
+        "502":
+          $ref: "#/components/responses/NodeUnreachable"
+
+  /process:
+    get:
+      tags: [processes]
+      summary: One process in detail
+      description: >
+        Names, status and class, message queue length, memory breakdown and relations of one
+        process. `pid` already identifies its node, so there is no `node` parameter. The
+        process's state, dictionary and messages are never read or returned.
+      operationId: getProcess
+      parameters:
+        - name: pid
+          in: query
+          required: true
+          description: >
+            A pid from `GET /processes` or `GET /apps/tree`. `#PID<0.123.0>`, `<0.123.0>` and
+            `0.123.0` are all accepted.
+          schema:
+            type: string
+            example: "#PID<0.123.0>"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProcessDetail"
+        "400":
+          description: >
+            `pid` is missing, isn't shaped like a pid, or names a node this VM has never been
+            connected to.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    enum: [missing pid, invalid pid]
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: The pid's node is no longer visible, or the process is gone.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    enum: [unknown node, unknown process]
+        "502":
+          $ref: "#/components/responses/NodeUnreachable"
+
+  /ets:
+    get:
+      tags: [tables]
+      summary: ETS tables with size/memory/owner metadata
+      description: >
+        Without `sort_by` and `limit` every table is returned in the node's own order. With
+        either, tables are ranked and bounded. `total` is always the number of tables on the
+        node.
+      operationId: getEts
+      parameters:
+        - $ref: "#/components/parameters/node"
+        - name: sort_by
+          in: query
+          required: false
+          description: Ranks the tables. Falls back to `memory` on an invalid value.
+          schema:
+            type: string
+            enum: [memory, size]
+        - name: limit
+          in: query
+          required: false
+          description: >
+            Ranks the tables by memory (unless `sort_by` says otherwise) and bounds them.
+            Falls back to 50 on an invalid value; capped at 1000.
+          schema:
+            type: integer
+            maximum: 1000
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  node:
+                    type: string
+                  total:
+                    type: integer
+                  tables:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/EtsTable"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/UnknownNode"
+        "502":
+          $ref: "#/components/responses/NodeUnreachable"
+
+  /mnesia:
+    get:
+      tags: [tables]
+      summary: Mnesia tables with size/memory/owner metadata
+      description: >
+        Ranked by memory and bounded by `limit`. `running: false` with an empty `tables` list
+        when Mnesia isn't running on the node, rather than an error - a node without `:mnesia`
+        in its release is a normal case, not a failure.
+      operationId: getMnesia
+      parameters:
+        - $ref: "#/components/parameters/node"
+        - $ref: "#/components/parameters/limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  node:
+                    type: string
+                  running:
+                    type: boolean
+                  tables:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/MnesiaTable"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/UnknownNode"
+        "502":
+          $ref: "#/components/responses/NodeUnreachable"
+
+  /network:
+    get:
+      tags: [network]
+      summary: inet ports and NIF sockets with transfer counters
+      description: >
+        Ports are ranked by total transfer (recv + send) and sockets by total bytes
+        (read + write), each independently bounded by `limit`. A single sample, so
+        `recv_oct`/`send_oct` are cumulative since each port opened rather than a rate - ranking
+        by throughput over time is a dashboard-only feature that needs two consecutive samples.
+      operationId: getNetwork
+      parameters:
+        - $ref: "#/components/parameters/node"
+        - $ref: "#/components/parameters/limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  node:
+                    type: string
+                  ports:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Port"
+                  sockets:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Socket"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/UnknownNode"
+        "502":
+          $ref: "#/components/responses/NodeUnreachable"
+
+  /logs:
+    get:
+      tags: [logs]
+      summary: The node's file-backed logger handlers
+      description: >
+        Handlers without a file (console/standard_io) are omitted. `file` is the exact value
+        to pass to `GET /logs/tail`.
+      operationId: getLogs
+      parameters:
+        - $ref: "#/components/parameters/node"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  node:
+                    type: string
+                  handlers:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/LogHandler"
+                  hint:
+                    type: string
+                    description: Only present when `handlers` is empty.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/UnknownNode"
+        "502":
+          $ref: "#/components/responses/NodeUnreachable"
+
+  /logs/tail:
+    get:
+      tags: [logs]
+      summary: The last chunk of a file-backed logger handler's file
+      description: >
+        `file` must exactly match a `file` value from `GET /logs` - free-form paths are never
+        accepted, so this can't be used to read arbitrary files off the node.
+      operationId: getLogsTail
+      parameters:
+        - $ref: "#/components/parameters/node"
+        - name: file
+          in: query
+          required: true
+          description: One of the node's logger handler files, as reported by `GET /logs`.
+          schema:
+            type: string
+        - name: max_bytes
+          in: query
+          required: false
+          description: >
+            Falls back to 65536 on an invalid or absent value; capped at 1048576 (1 MiB).
+          schema:
+            type: integer
+            default: 65536
+            maximum: 1048576
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  node:
+                    type: string
+                  file:
+                    type: string
+                  tail:
+                    $ref: "#/components/schemas/LogTail"
+        "400":
+          $ref: "#/components/responses/MissingFile"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: >
+            Either the `node` query parameter didn't match a visible node, or `file` didn't
+            match one of that node's logger handler files.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    enum: [unknown node, unknown file]
+        "502":
+          $ref: "#/components/responses/NodeUnreachable"
+
+  /metrics:
+    get:
+      tags: [metrics]
+      summary: Active services Telemetry is tracking and their metric keys
+      description: >
+        Unlike every other endpoint here, this one takes no `node` parameter - it lists across
+        every service Telemetry knows about in one call. Under `broadcast` mode `services` is
+        always `[]`: there's no queryable history, since data only flows live over PubSub,
+        which this HTTP API has no way to serve.
+      operationId: getMetrics
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode:
+                    type: string
+                    nullable: true
+                    enum: [local, observer, broadcast, null]
+                  services:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/MetricService"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "502":
+          $ref: "#/components/responses/NodeUnreachable"
+
+  /metrics/data:
+    get:
+      tags: [metrics]
+      summary: A time series for one service's metric key
+      description: >
+        `node` and `key` both come from `GET /metrics` - `node` is a `service` value from
+        there, not a value validated against the cluster's distributed nodes the way every
+        other endpoint's `node` parameter is.
+      operationId: getMetricsData
+      parameters:
+        - name: node
+          in: query
+          required: true
+          description: A `service` value from `GET /metrics`.
+          schema:
+            type: string
+        - name: key
+          in: query
+          required: true
+          description: A key from that service's `keys` list in `GET /metrics`.
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          description: Minutes of history. Falls back to 15 on an invalid or absent value; capped at 10080 (a week).
+          schema:
+            type: integer
+            default: 15
+            maximum: 10080
+        - name: order
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  node:
+                    type: string
+                  key:
+                    type: string
+                  from:
+                    type: integer
+                  order:
+                    type: string
+                  points:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/MetricPoint"
+                  hint:
+                    type: string
+                    description: >
+                      Only present when `points` is empty and no `data_retention_period` is
+                      configured, since history is only kept when it is.
+        "400":
+          description: Either `node` or `key` is missing.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    enum: [missing node, missing key]
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: >
+            `node` didn't match a currently active service from `GET /metrics`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: unknown node
+        "502":
+          $ref: "#/components/responses/NodeUnreachable"
+
+  /apps:
+    get:
+      tags: [apps]
+      summary: Running OTP applications
+      operationId: getApps
+      parameters:
+        - $ref: "#/components/parameters/node"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  node:
+                    type: string
+                  applications:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Application"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/UnknownNode"
+        "502":
+          $ref: "#/components/responses/NodeUnreachable"
+
+  /apps/tree:
+    get:
+      tags: [apps]
+      summary: One application's supervision tree
+      description: >
+        The application master, its supervisors and workers, plus the ports and processes
+        each worker links to or monitors. `depth` is how many levels below the root are
+        expanded and `limit` how many children are listed per node; `children_count` is
+        always the real number.
+      operationId: getAppsTree
+      parameters:
+        - $ref: "#/components/parameters/node"
+        - name: app
+          in: query
+          required: true
+          description: An application name from `GET /apps`.
+          schema:
+            type: string
+            example: my_app
+        - name: depth
+          in: query
+          required: false
+          description: Falls back to 3 on an invalid value; capped at 20.
+          schema:
+            type: integer
+            default: 3
+            maximum: 20
+        - $ref: "#/components/parameters/limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  node:
+                    type: string
+                  app:
+                    type: string
+                  depth:
+                    type: integer
+                  limit:
+                    type: integer
+                  tree:
+                    $ref: "#/components/schemas/TreeNode"
+        "400":
+          description: The `app` query parameter is required and wasn't given.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: missing app
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: >
+            `node` didn't match a visible node, or `app` isn't running on it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    enum: [unknown node, unknown app]
+        "502":
+          $ref: "#/components/responses/NodeUnreachable"
+
+  /crashdump:
+    get:
+      tags: [crashdump]
+      summary: Crash dump files found in the host-allowlisted directories
+      description: >
+        Unlike every other endpoint here, this one takes no `node` parameter: dumps are only
+        ever read from the dashboard's own host, never fetched from a remote node.
+        `configured: false` with an empty `dumps` list means no directory is configured - the
+        feature's off state, not an error.
+      operationId: getCrashdump
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  configured:
+                    type: boolean
+                  dumps:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CrashDump"
+                  hint:
+                    type: string
+                    description: Only present when `configured` is false.
+        "403":
+          $ref: "#/components/responses/Forbidden"

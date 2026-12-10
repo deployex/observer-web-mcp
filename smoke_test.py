@@ -91,7 +91,7 @@ async def main() -> None:
             print(f"tools ({len(tool_names)}): {tool_names}")
             assert "get_system" in tool_names
             assert "get_crashdump" in tool_names
-            assert len(tool_names) == 12, f"expected 12 tools, got {len(tool_names)}"
+            assert len(tool_names) == 14, f"expected 14 tools, got {len(tool_names)}"
 
             result = await session.call_tool("get_index", {})
             assert not result.isError, result.content

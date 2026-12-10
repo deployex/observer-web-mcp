@@ -11,6 +11,8 @@ from typing import Any
 
 import httpx
 
+_MAX_ERROR_DETAIL = 300
+
 
 class ObserverApiError(Exception):
     """A non-2xx response from the API, or a transport failure reaching it."""
@@ -82,8 +84,10 @@ class ObserverApiClient:
     ) -> dict:
         return await self._request("/processes", {"node": node, "sort_by": sort_by, "limit": limit})
 
-    async def get_ets(self, node: str | None = None) -> dict:
-        return await self._request("/ets", {"node": node})
+    async def get_ets(
+        self, node: str | None = None, sort_by: str | None = None, limit: int | None = None
+    ) -> dict:
+        return await self._request("/ets", {"node": node, "sort_by": sort_by, "limit": limit})
 
     async def get_mnesia(self, node: str | None = None, limit: int | None = None) -> dict:
         return await self._request("/mnesia", {"node": node, "limit": limit})
@@ -102,7 +106,21 @@ class ObserverApiClient:
     async def get_apps(self, node: str | None = None) -> dict:
         return await self._request("/apps", {"node": node})
 
-    # -- Cluster-wide resources (no `node` parameter) --------------------------
+    async def get_apps_tree(
+        self,
+        app: str,
+        node: str | None = None,
+        depth: int | None = None,
+        limit: int | None = None,
+    ) -> dict:
+        return await self._request(
+            "/apps/tree", {"node": node, "app": app, "depth": depth, "limit": limit}
+        )
+
+    # -- Resources with no `node` parameter: a single process, or cluster-wide --
+
+    async def get_process(self, pid: str) -> dict:
+        return await self._request("/process", {"pid": pid})
 
     async def get_metrics(self) -> dict:
         return await self._request("/metrics")
@@ -125,5 +143,7 @@ def _error_detail(response: httpx.Response) -> str:
         if payload.get("reason"):
             detail = f"{detail}: {payload['reason']}"
     except (ValueError, AttributeError, TypeError):
-        detail = response.text or response.reason_phrase
+        # A route the mount doesn't have answers with the host application's own error
+        # page, which can be a large HTML document - keep only its start.
+        detail = (response.text or response.reason_phrase)[:_MAX_ERROR_DETAIL]
     return f"{response.status_code}: {detail}"

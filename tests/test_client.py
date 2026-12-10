@@ -83,6 +83,20 @@ async def test_a_non_json_error_body_falls_back_to_the_response_text():
     assert "service unavailable" in str(excinfo.value)
 
 
+async def test_a_long_non_json_error_body_is_cut_short():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, text="<html>" + "x" * 5000)
+
+    client = make_client(handler)
+
+    with pytest.raises(ObserverApiError) as excinfo:
+        await client.get_process("0.123.0")
+
+    assert excinfo.value.status_code == 404
+    assert str(excinfo.value).startswith("404: <html>")
+    assert len(str(excinfo.value)) < 400
+
+
 async def test_a_transport_failure_raises_observer_api_error_naming_the_host():
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused")
