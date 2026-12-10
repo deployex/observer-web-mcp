@@ -1,0 +1,139 @@
+# observer-web-mcp
+
+An MCP server that wraps [Observer Web](https://github.com/deployex/observer_web)'s read-only
+[JSON API](https://github.com/deployex/observer_web/blob/main/lib/web/api.ex), so an agent can
+inspect a running cluster - processes, ETS/Mnesia tables, network, logs, metrics, applications
+and crash dumps - without the dashboard.
+
+## Why
+
+The JSON API already exists for exactly this: it's a read-only snapshot of the same collectors
+the dashboard pages render, aimed at automation and AI agents.
+An agent talking to Claude Desktop, Claude Code, or any other MCP client is one more such
+consumer - it just needs the HTTP calls turned into MCP tools instead of a script.
+
+This wraps every resource in the API's
+[OpenAPI document](https://github.com/deployex/observer_web/blob/main/guides/openapi.yaml) one
+to one.
+Unlike [DeployEx's Agent API](https://github.com/deployex/agent-api-mcp), there's no separate
+fleet of hosts to fan a tool out across: a single Observer Web mount already sees every node
+visible to it over distributed Erlang, and each tool's `node` argument picks among them.
+
+## Prerequisites
+
+- The JSON API mounted in the target application's router (`observer_api/2` from
+  `Observer.Web.Router`), behind whatever pipeline carries that application's own
+  authentication.
+  See the
+  [installation guide](https://github.com/deployex/observer_web/blob/main/guides/installation.md#machine-readable-json-api-opt-in).
+- Whatever credential that pipeline expects, if any - the API carries no authentication of its
+  own.
+- Python 3.10+.
+
+## Install and configure
+
+```bash
+uvx observer-web-mcp
+```
+
+or, from a local checkout:
+
+```bash
+uv run --directory /path/to/observer-web-mcp observer-web-mcp
+```
+
+Point an MCP client at it with its own config, for example Claude Code's `.mcp.json` or Claude
+Desktop's `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "observer-web": {
+      "command": "uvx",
+      "args": ["observer-web-mcp"],
+      "env": {
+        "OBSERVER_WEB_API_URL": "http://10.0.1.11:4000/observer/api",
+        "OBSERVER_WEB_API_AUTH_HEADER": "Bearer the-token-your-pipeline-expects"
+      }
+    }
+  }
+}
+```
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `OBSERVER_WEB_API_URL` | No | `http://localhost:4000/observer/api` | The mount's base URL, including whatever path prefix the host application chose. |
+| `OBSERVER_WEB_API_AUTH_HEADER` | No | - | The full value of the header the mount's auth pipeline expects, e.g. `Bearer <token>` or `Basic <base64>`. Omit it if the mount needs none, such as in local development. |
+| `OBSERVER_WEB_API_AUTH_HEADER_NAME` | No | `Authorization` | Which header carries that value, for a pipeline that doesn't use `Authorization`. |
+| `OBSERVER_WEB_API_TIMEOUT` | No | `10.0` | Per-request timeout, in seconds. |
+
+`OBSERVER_WEB_API_AUTH_HEADER` is sent as-is rather than assumed to be a bearer token, because
+the API itself carries no authentication: the installation guide has it mounted behind
+"whatever pipeline carries your API authentication", which could be a bearer token, Basic Auth,
+or a custom scheme entirely.
+
+## Tools
+
+| Tool | JSON API resource | Takes `node`? |
+|---|---|---|
+| `get_index` | `GET /` | No |
+| `get_system` | `GET /system` | Yes |
+| `get_processes` | `GET /processes` | Yes |
+| `get_ets` | `GET /ets` | Yes |
+| `get_mnesia` | `GET /mnesia` | Yes |
+| `get_network` | `GET /network` | Yes |
+| `get_logs` | `GET /logs` | Yes |
+| `get_logs_tail` | `GET /logs/tail` | Yes |
+| `get_apps` | `GET /apps` | Yes |
+| `get_metrics` | `GET /metrics` | No - lists across every service in the cluster |
+| `get_metrics_data` | `GET /metrics/data` | No - its `node` argument is a `service` value from `get_metrics`, not a cluster node |
+| `get_crashdump` | `GET /crashdump` | No - always the API's own host |
+
+A tool's docstring, visible to the MCP client, carries the same detail `Observer.Web.Api`'s own
+module doc gives each resource.
+The OpenAPI document remains the source of truth for the HTTP shape underneath.
+
+## What this does not do (yet)
+
+- **No write operations.** The JSON API itself is entirely read-only, so there's nothing to
+  wrap beyond the tools above.
+- **No cross-node aggregation.** Each per-node tool still takes one `node` at a time, the same
+  as the HTTP API.
+  An agent wanting, say, every node's `/system` output calls `get_index` for the node list and
+  then `get_system` once per node, rather than this server fanning that out itself.
+
+## Development
+
+```bash
+uv sync --extra dev
+uv run pytest
+```
+
+Tests mock the JSON API's HTTP responses with `httpx.MockTransport` - no real Observer Web
+mount is needed to run them.
+
+`smoke_test.py` is a separate, manual end-to-end check: it starts the real server over stdio, a
+fake JSON API over plain HTTP, and a real MCP client, then calls `list_tools` and a few tools
+through the actual transport - the part the mocked unit tests never exercise.
+Run it with `uv run python smoke_test.py`.
+
+## Releasing
+
+Publishing to PyPI goes through `.github/workflows/publish.yml` via
+[trusted publishing](https://docs.pypi.org/trusted-publishers/) - no API token is stored
+anywhere, in GitHub or otherwise.
+
+### One-time setup
+
+1. Sign in at [pypi.org](https://pypi.org) and go to Account settings -> Publishing.
+2. Add a publisher for `observer-web-mcp`, owner `deployex`, repository `observer-web-mcp`,
+   workflow `publish.yml`, environment `pypi`.
+
+### Every release
+
+1. Bump `version` in `pyproject.toml` and merge that.
+2. Create a GitHub Release from a tag matching the new version, e.g. `v0.1.0` (the **Releases**
+   page on GitHub, or `gh release create v0.1.0 --generate-notes`).
+3. Publishing the release triggers `publish.yml`, which builds the package and uploads it to
+   PyPI through the trusted-publisher connection above - no manual `uv publish` step, no token
+   to rotate.

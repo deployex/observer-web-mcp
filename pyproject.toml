@@ -1,0 +1,36 @@
+[project]
+name = "observer-web-mcp"
+version = "0.1.0"
+description = "MCP server wrapping Observer Web's read-only JSON API - process ranking, ETS/Mnesia tables, network, logs, metrics and crash dumps for any node in the cluster"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+  "mcp>=1.2.0,<2",
+  "httpx>=0.27",
+]
+
+[project.urls]
+Homepage = "https://github.com/deployex/observer-web-mcp"
+"Observer Web JSON API" = "https://github.com/deployex/observer_web/blob/main/lib/web/api.ex"
+
+[project.scripts]
+observer-web-mcp = "observer_web_mcp.server:main"
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8",
+  "pytest-asyncio>=0.24",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/observer_web_mcp"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

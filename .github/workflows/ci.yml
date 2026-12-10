@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.11"
+
+      - run: uv sync --extra dev
+
+      - name: Unit tests (mocked Observer Web API)
+        run: uv run pytest -v
+
+      - name: Smoke test (real stdio client/server, fake Observer Web API over HTTP)
+        run: uv run python smoke_test.py
+
+      - name: Package builds
+        run: uv build

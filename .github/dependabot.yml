@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore"
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore"
+    ignore:
+      # mcp 2.x removed the FastMCP/mcp.server.fastmcp API this server is built on - see
+      # the <2 pin in pyproject.toml. A deliberate migration, not a routine bump.
+      - dependency-name: "mcp"
+        versions: [">=2"]
