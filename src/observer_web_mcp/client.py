@@ -13,6 +13,12 @@ import httpx
 
 _MAX_ERROR_DETAIL = 300
 
+# A trace request blocks until its session ends, so it waits this much longer than the
+# session's own timeout before giving up on the response.
+_TRACE_TIMEOUT_MARGIN = 10.0
+_DEFAULT_TRACE_TIMEOUT_SECONDS = 10
+_MAX_TRACE_TIMEOUT_SECONDS = 60
+
 
 class ObserverApiError(Exception):
     """A non-2xx response from the API, or a transport failure reaching it."""
@@ -44,16 +50,26 @@ class ObserverApiClient:
         headers = dict(headers or {})
         if auth_header_value:
             headers[auth_header_name or "Authorization"] = auth_header_value
+        self._timeout = timeout
         self._client = httpx.AsyncClient(base_url=self.base_url, headers=headers, timeout=timeout)
 
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def _request(self, path: str, params: dict[str, Any] | None = None) -> dict:
+    async def _request(
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        *,
+        method: str = "GET",
+        timeout: float | None = None,
+    ) -> dict:
         params = {k: v for k, v in (params or {}).items() if v is not None}
+        # Passing a timeout only when one is given keeps the client's own for every other call.
+        options = {} if timeout is None else {"timeout": timeout}
 
         try:
-            response = await self._client.get(path, params=params)
+            response = await self._client.request(method, path, params=params, **options)
         except httpx.TransportError as exc:
             raise ObserverApiError(
                 f"{self.base_url} is unreachable: {exc}", host=self.base_url
@@ -134,6 +150,57 @@ class ObserverApiClient:
 
     async def get_crashdump(self) -> dict:
         return await self._request("/crashdump")
+
+    # -- Tracing ----------------------------------------------------------------
+
+    async def get_trace(self) -> dict:
+        return await self._request("/trace")
+
+    async def get_trace_functions(self, module: str, node: str | None = None) -> dict:
+        return await self._request("/trace/functions", {"node": node, "module": module})
+
+    async def trace_function(
+        self,
+        module: str,
+        function: str,
+        node: str | None = None,
+        arity: int | None = None,
+        tool: str | None = None,
+        max_messages: int | None = None,
+        timeout_seconds: int | None = None,
+        match_spec: str | None = None,
+    ) -> dict:
+        # Parameters go in the query string: the API reads a JSON body only when the host's
+        # pipeline parses one, and the query string works on every mount.
+        return await self._request(
+            "/trace",
+            {
+                "node": node,
+                "module": module,
+                "function": function,
+                "arity": arity,
+                "tool": tool,
+                "max_messages": max_messages,
+                "timeout_seconds": timeout_seconds,
+                "match_spec": match_spec,
+            },
+            method="POST",
+            timeout=self._trace_request_timeout(timeout_seconds),
+        )
+
+    def _trace_request_timeout(self, timeout_seconds: int | None) -> float:
+        """How long to wait for a trace's response: the session's timeout, as the API will
+        bound it, plus a margin - or the configured timeout when that is longer."""
+        try:
+            session = int(timeout_seconds) if timeout_seconds is not None else 0
+        except (TypeError, ValueError):
+            session = 0
+
+        if session <= 0:
+            session = _DEFAULT_TRACE_TIMEOUT_SECONDS
+
+        session = min(session, _MAX_TRACE_TIMEOUT_SECONDS)
+        return max(self._timeout, session + _TRACE_TIMEOUT_MARGIN)
 
 
 def _error_detail(response: httpx.Response) -> str:

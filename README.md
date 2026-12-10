@@ -1,9 +1,10 @@
 # observer-web-mcp
 
-An MCP server that wraps [Observer Web](https://github.com/deployex/observer_web)'s read-only
+An MCP server that wraps [Observer Web](https://github.com/deployex/observer_web)'s
 [JSON API](https://github.com/deployex/observer_web/blob/main/lib/web/api.ex), so an agent can
 inspect a running cluster - processes, ETS/Mnesia tables, network, logs, metrics, applications,
-their supervision trees and crash dumps - without the dashboard.
+their supervision trees and crash dumps - and trace a function for a bounded time, without the
+dashboard.
 
 ## Why
 
@@ -66,7 +67,7 @@ Desktop's `claude_desktop_config.json`:
 | `OBSERVER_WEB_API_AUTH_HEADER` | No | - | The full value of the header the mount's auth pipeline expects, e.g. `Bearer <token>` or `Basic <base64>`. Omit it if the mount needs none, such as in local development. |
 | `OBSERVER_WEB_API_AUTH_HEADER_NAME` | No | `Authorization` | Which header carries that value, for a pipeline that doesn't use `Authorization`. |
 | `OBSERVER_WEB_API_HEADERS` | No | - | A JSON object of extra headers sent with every request, for a pipeline that needs more than one. Names and values must be strings. |
-| `OBSERVER_WEB_API_TIMEOUT` | No | `10.0` | Per-request timeout, in seconds. |
+| `OBSERVER_WEB_API_TIMEOUT` | No | `10.0` | Per-request timeout, in seconds. `trace_function` waits for its session's timeout plus ten seconds when that is longer. |
 
 `OBSERVER_WEB_API_AUTH_HEADER` is sent as-is rather than assumed to be a bearer token, because
 the API itself carries no authentication: the installation guide has it mounted behind
@@ -108,6 +109,9 @@ echoes the value.
 | `get_metrics` | `GET /metrics` | No - lists across every service in the cluster |
 | `get_metrics_data` | `GET /metrics/data` | No - its `node` argument is a `service` value from `get_metrics`, not a cluster node |
 | `get_crashdump` | `GET /crashdump` | No - always the API's own host |
+| `get_trace` | `GET /trace` | No - the tracer runs on the API's own host |
+| `get_trace_functions` | `GET /trace/functions` | Yes |
+| `trace_function` | `POST /trace` | Yes |
 
 A tool's docstring, visible to the MCP client, carries the same detail `Observer.Web.Api`'s own
 module doc gives each resource.
@@ -117,10 +121,29 @@ The OpenAPI document remains the source of truth for the HTTP shape underneath.
 Observer Web release whose `get_index` lists `process` under `endpoints`.
 Against an older release the two tools fail with a 404 and `get_ets` returns every table.
 
+## Tracing
+
+`trace_function` is the one tool that acts on the observed system instead of reading it.
+It starts a trace session on the node, waits until the session saw `max_messages` events or
+`timeout_seconds` passed (at most 60), and returns the result.
+
+Whether an agent may use it is decided by Observer Web, not by this server:
+
+- The credential's access needs the `:start_trace` action. With `:read_only` access the
+  tool is refused with a 403 and every other tool keeps working, so a read-only
+  credential is how you give an agent this server without tracing.
+- The `count` and `duration` tools never see a function's arguments.
+  The `display` tool returns them, so it also needs `:inspect_state`.
+- One session runs at a time, shared with the dashboard's Tracing and Profiling pages.
+  A second request gets a 409 until the first ends.
+
+The three trace tools need an Observer Web release whose `get_index` lists `trace` under
+`endpoints`; against an older release they fail with a 404.
+
 ## What this does not do (yet)
 
-- **No write operations.** The JSON API itself is entirely read-only, so there's nothing to
-  wrap beyond the tools above.
+- **No other write operations.** Apart from `trace_function`, the JSON API is read-only:
+  nothing here kills a process, sends a message or changes configuration.
 - **No cross-node aggregation.** Each per-node tool still takes one `node` at a time, the same
   as the HTTP API.
   An agent wanting, say, every node's `/system` output calls `get_index` for the node list and

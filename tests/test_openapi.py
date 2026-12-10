@@ -23,9 +23,18 @@ SPEC = yaml.safe_load(pathlib.Path(__file__).with_name("openapi.yaml").read_text
 # Python keyword or says too little on its own.
 ARGUMENT_NAMES = {"from": "from_minutes"}
 
+# Operations whose tool is not named after the operationId.
+TOOL_NAMES = {"postTrace": "trace_function"}
+
+# The only operations that are not a GET. Anything else that shows up needs a decision here
+# before it gets a tool: every other tool is read-only.
+WRITE_OPERATIONS = {("post", "/trace")}
+
 
 def tool_name(operation_id: str) -> str:
     """getAppsTree -> get_apps_tree"""
+    if operation_id in TOOL_NAMES:
+        return TOOL_NAMES[operation_id]
     return re.sub(r"(?<!^)(?=[A-Z])", "_", operation_id).lower()
 
 
@@ -42,12 +51,15 @@ def resolve(parameter: dict) -> dict:
 def operations() -> dict[str, dict]:
     found = {}
     for path, item in SPEC["paths"].items():
-        operation = item["get"]
-        parameters = [resolve(p) for p in operation.get("parameters", [])]
-        found[tool_name(operation["operationId"])] = {
-            "path": path,
-            "query": {p["name"]: p.get("required", False) for p in parameters if p["in"] == "query"},
-        }
+        for method, operation in item.items():
+            parameters = [resolve(p) for p in operation.get("parameters", [])]
+            found[tool_name(operation["operationId"])] = {
+                "path": path,
+                "method": method.upper(),
+                "query": {
+                    p["name"]: p.get("required", False) for p in parameters if p["in"] == "query"
+                },
+            }
     return found
 
 
@@ -65,9 +77,15 @@ async def registered_tools() -> set[str]:
     return {tool.name for tool in await server.mcp.list_tools()}
 
 
-def test_the_document_only_describes_get_operations():
-    for path, item in SPEC["paths"].items():
-        assert set(item) == {"get"}, f"{path} has operations this read-only server doesn't wrap"
+def test_the_only_operations_that_are_not_a_get_are_the_known_ones():
+    writes = {
+        (method, path)
+        for path, item in SPEC["paths"].items()
+        for method in item
+        if method != "get"
+    }
+
+    assert writes == WRITE_OPERATIONS
 
 
 async def test_every_operation_has_a_tool_and_every_tool_an_operation():
@@ -95,6 +113,7 @@ async def test_a_tool_requests_its_operations_path_with_the_apis_parameter_names
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["path"] = request.url.path
+        seen["method"] = request.method
         seen["params"] = set(request.url.params)
         return httpx.Response(200, json={})
 
@@ -106,4 +125,5 @@ async def test_a_tool_requests_its_operations_path_with_the_apis_parameter_names
     await getattr(server, name)(**arguments)
 
     assert seen["path"].rstrip("/") == ("/observer/api" + operation["path"]).rstrip("/")
+    assert seen["method"] == operation["method"]
     assert seen["params"] == set(operation["query"])
