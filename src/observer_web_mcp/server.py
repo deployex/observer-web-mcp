@@ -1,9 +1,11 @@
-"""MCP server wrapping Observer Web's read-only JSON API.
+"""MCP server wrapping Observer Web's JSON API.
 
 Exposes every resource of `Observer.Web.Api`
 (https://github.com/deployex/observer_web/blob/main/lib/web/api.ex) as an MCP tool, one to
 one - process ranking and detail, ETS/Mnesia tables, network, logs, metrics, running
 applications, their supervision trees and crash dumps for any node the API's host can see.
+Every tool only reads, except `trace_function`, which starts a bounded trace session and is
+refused unless the credential's access allows tracing.
 
 Configuration is through environment variables, read once at startup:
 
@@ -19,7 +21,8 @@ Configuration is through environment variables, read once at startup:
   request, e.g. '{"CF-Access-Client-Id": "...", "CF-Access-Client-Secret": "..."}', for a
   pipeline that needs more than one header. Names and values must be strings. If it names the
   same header as OBSERVER_WEB_API_AUTH_HEADER_NAME, the auth header wins.
-- OBSERVER_WEB_API_TIMEOUT (default "10.0"): per-request timeout, in seconds.
+- OBSERVER_WEB_API_TIMEOUT (default "10.0"): per-request timeout, in seconds. `trace_function`
+  waits for its session's own timeout plus ten seconds when that is longer.
 """
 
 from __future__ import annotations
@@ -231,6 +234,72 @@ async def get_crashdump() -> dict:
     `configured: false` with an empty `dumps` list means no directory is configured, the
     feature's off state rather than an error; the `hint` says which setting turns it on."""
     return await _get_client().get_crashdump()
+
+
+# ---------------------------------------------------------------------------
+# Tracing - `trace_function` is the only tool that acts on the observed system
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool()
+async def get_trace() -> dict:
+    """Whether a trace session is running (`status` is "idle" or "running"), and the tools,
+    match specs and limits `trace_function` accepts. The tracer holds one session at a time,
+    shared with the dashboard's Tracing and Profiling pages, so check this before tracing
+    when a "trace already running" error would be a surprise. Read-only. Needs an Observer
+    Web release that lists `trace` under `get_index`'s `endpoints`."""
+    return await _get_client().get_trace()
+
+
+@mcp.tool()
+async def get_trace_functions(module: str, node: str | None = None) -> dict:
+    """The functions of one module loaded on a node, as "name/arity" strings - what
+    `trace_function` accepts as `function` (the name) and `arity`. `module` is written as
+    Elixir prints it: "MyApp.Worker" or ":lists". Read-only. A 404 means the node hasn't
+    loaded that module."""
+    return await _get_client().get_trace_functions(module, node)
+
+
+@mcp.tool()
+async def trace_function(
+    module: str,
+    function: str,
+    node: str | None = None,
+    arity: int | None = None,
+    tool: str | None = None,
+    max_messages: int | None = None,
+    timeout_seconds: int | None = None,
+    match_spec: str | None = None,
+) -> dict:
+    """Traces calls to one function on a live node and returns when the session ends. Unlike
+    every other tool here this acts on the observed system: tracing adds overhead to every
+    process on the node while it runs, and only one session can run at a time, so it also
+    blocks a person using the dashboard's Tracing page. Use it for a specific question about a
+    specific function, with small limits.
+
+    The call blocks until `max_messages` trace events were seen or `timeout_seconds` passed
+    (default 10, capped at 60); `ended_by` says which. `module` and `function` come from
+    `get_trace_functions`; without `arity` every arity of the function is traced.
+
+    `tool` picks what comes back:
+    - "count" (default): how often each function was called (`calls`, `counts`).
+    - "duration": calls and min/max/avg/total time in microseconds (`durations`). A call
+      spends two events, entering and returning, so `max_messages=20` measures ten calls.
+    - "display": one formatted line per event with the call's arguments (`messages`).
+      `match_spec` adds "return_trace" (return values), "exception_trace" or "caller".
+      Arguments and return values are production data and may hold credentials or personal
+      data: prefer "count" or "duration", which never see an argument.
+
+    `max_messages` defaults to 100 (capped at 1000) for "count" and "duration", and to 5
+    (capped at 50) for "display". An `ended_by` of "timeout" with no calls means the function
+    was not called in that window, not that tracing failed.
+
+    Errors: 403 when the credential's access lacks `:start_trace`, or `:inspect_state` for
+    "display" - the `reason` names it, and retrying won't help; 409 when another session is
+    running - try again later; 404 for an unknown node, module or function."""
+    return await _get_client().trace_function(
+        module, function, node, arity, tool, max_messages, timeout_seconds, match_spec
+    )
 
 
 def main() -> None:

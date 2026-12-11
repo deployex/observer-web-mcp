@@ -3,16 +3,18 @@ info:
   title: Observer Web JSON API
   version: "1.1"
   description: |
-    A read-only JSON API over the same collectors Observer Web's dashboard pages use: process
-    ranking, ETS/Mnesia tables, network endpoints, running applications and system info for any
-    node in the cluster.
+    A JSON API over the same collectors Observer Web's dashboard pages use: process ranking,
+    ETS/Mnesia tables, network endpoints, running applications and system info for any node
+    in the cluster. Every `GET` path only reads; `POST /trace` starts a trace and is the one
+    path that acts on the observed system.
 
     The API is opt-in and mounted separately from the dashboard, with `observer_api/2` in
     `Observer.Web.Router`. It carries no authentication or transport of its own - mount it
     behind whatever pipeline enforces your application's own API authentication, and access
     control beyond that goes through the same `Observer.Web.Resolver` behaviour the dashboard
     uses: a `{:forbidden, _}` access renders every path below as 403, a `:read_only` or `:all`
-    access is otherwise accepted since every endpoint here only reads.
+    access is otherwise accepted by every `GET` path since they only read. `POST /trace` needs
+    the `:start_trace` action, and its `display` tool needs `:inspect_state` as well.
 
     Most paths accept an optional `node` query parameter (any node currently visible in the
     cluster; anything else is a 404) and default to the node the API is mounted on. The
@@ -58,6 +60,8 @@ tags:
     description: Running OTP applications and their supervision trees
   - name: crashdump
     description: Crash dump files found on the dashboard's own host
+  - name: trace
+    description: Trace one function for a bounded number of events or seconds
 
 components:
   parameters:
@@ -254,6 +258,104 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/TreeNode"
+    TraceLimit:
+      type: object
+      properties:
+        default:
+          type: integer
+        max:
+          type: integer
+    TraceResult:
+      type: object
+      description: >
+        The outcome of one trace session. `node`, `module`, `function`, `arity`, `tool`,
+        `max_messages`, `timeout_seconds` and `ended_by` are always present; the rest depends
+        on `tool`.
+      properties:
+        node:
+          type: string
+        module:
+          type: string
+          example: "MyApp.Worker"
+        function:
+          type: string
+          example: handle_call
+        arity:
+          type: integer
+          nullable: true
+          description: "`null` when every arity of the function was traced."
+        tool:
+          type: string
+          enum: [count, duration, display]
+        max_messages:
+          type: integer
+          description: The limit the session ran with, after defaults and caps.
+        timeout_seconds:
+          type: integer
+          description: The limit the session ran with, after defaults and caps.
+        ended_by:
+          type: string
+          enum: [max_messages, timeout]
+        calls:
+          type: integer
+          description: "`count` and `duration`: the number of calls seen."
+        counts:
+          type: array
+          description: "`count` only: calls per node and function, most called first."
+          items:
+            type: object
+            properties:
+              node:
+                type: string
+              function:
+                type: string
+                example: "MyApp.Worker.handle_call/3"
+              count:
+                type: integer
+        durations:
+          type: array
+          description: >
+            `duration` only: time spent per node and function, in microseconds, largest total
+            first. Only calls that returned before the session ended are measured.
+          items:
+            type: object
+            properties:
+              node:
+                type: string
+              function:
+                type: string
+                example: "MyApp.Worker.handle_call/3"
+              calls:
+                type: integer
+              min_us:
+                type: integer
+              max_us:
+                type: integer
+              avg_us:
+                type: integer
+              total_us:
+                type: integer
+        message_count:
+          type: integer
+          description: "`display` only."
+        messages:
+          type: array
+          description: >
+            `display` only: one entry per trace event, in order. `content` is a formatted line
+            holding the call's arguments, or its return value or exception with the matching
+            `match_spec`; it is cut at 4096 characters.
+          items:
+            type: object
+            properties:
+              node:
+                type: string
+              index:
+                type: integer
+              type:
+                type: string
+                enum: [call, return_from, exception_from]
+              content:
+                type: string
     EtsTable:
       type: object
       properties:
@@ -435,14 +537,15 @@ paths:
                     type: string
                     description: >
                       The Observer Web version serving this mount, so a client can tell which
-                      endpoints it supports. Absent before 1.1.1.
-                    example: "1.1.1"
+                      endpoints it supports. Absent before 1.2.0. "unknown" if the
+                      :observer_web application spec isn't loaded.
+                    example: "1.2.0"
                   endpoints:
                     type: array
                     items:
                       type: string
                     example:
-                      [system, processes, process, ets, mnesia, network, logs, metrics, apps, crashdump]
+                      [system, processes, process, ets, mnesia, network, logs, metrics, apps, crashdump, trace]
                   nodes:
                     type: array
                     items:
@@ -1052,3 +1155,246 @@ paths:
                     description: Only present when `configured` is false.
         "403":
           $ref: "#/components/responses/Forbidden"
+
+  /trace:
+    get:
+      tags: [trace]
+      summary: Tracer status, tools and limits
+      description: >
+        Whether a trace session is running, and what `POST /trace` accepts. Takes no `node`
+        parameter: the tracer runs on the node the API is mounted on, whichever node it
+        traces. The session is shared with the dashboard's Tracing and Profiling pages.
+      operationId: getTrace
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [idle, running]
+                  tools:
+                    type: array
+                    items:
+                      type: string
+                    example: [count, display, duration]
+                  match_specs:
+                    type: array
+                    items:
+                      type: string
+                    example: [return_trace, exception_trace, caller]
+                  limits:
+                    type: object
+                    properties:
+                      max_messages:
+                        type: object
+                        description: Per tool.
+                        additionalProperties:
+                          $ref: "#/components/schemas/TraceLimit"
+                      timeout_seconds:
+                        $ref: "#/components/schemas/TraceLimit"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [trace]
+      summary: Trace one function until a message or time limit
+      description: >
+        Starts a trace session and answers when it ends: after `max_messages` trace events or
+        `timeout_seconds`, whichever comes first. The request blocks for that long, so give the
+        HTTP client a longer timeout than `timeout_seconds`. Parameters are read from the
+        query string, and from a JSON body when the host's pipeline has parsed one.
+
+
+        This is the only path that acts on the observed system. It needs the `:start_trace`
+        access action, so `:read_only` access is refused. The `display` tool returns call
+        arguments and return values and needs `:inspect_state` as well; `count` and `duration`
+        never see an argument. The tracer holds one session at a time, shared with the
+        dashboard's Tracing and Profiling pages.
+      operationId: postTrace
+      parameters:
+        - $ref: "#/components/parameters/node"
+        - name: module
+          in: query
+          required: true
+          description: >
+            A module loaded on the node, written as Elixir prints it. `MyApp.Worker`,
+            `Elixir.MyApp.Worker`, `:lists` and `lists` are all accepted.
+          schema:
+            type: string
+            example: "MyApp.Worker"
+        - name: function
+          in: query
+          required: true
+          description: A function name from `GET /trace/functions`, without the arity.
+          schema:
+            type: string
+            example: handle_call
+        - name: arity
+          in: query
+          required: false
+          description: Traces every arity of the function when absent.
+          schema:
+            type: integer
+            minimum: 0
+        - name: tool
+          in: query
+          required: false
+          description: >
+            `count` answers with how often each function was called, `duration` with how long
+            the calls took, `display` with one formatted line per event including the
+            arguments.
+          schema:
+            type: string
+            enum: [count, duration, display]
+            default: count
+        - name: max_messages
+          in: query
+          required: false
+          description: >
+            Trace events before the session ends. Defaults to 100 and is capped at 1000 for
+            `count` and `duration`; defaults to 5 and is capped at 50 for `display`. `duration`
+            spends two events on a call, one entering and one returning. Falls back to the
+            default on an invalid value.
+          schema:
+            type: integer
+        - name: timeout_seconds
+          in: query
+          required: false
+          description: Falls back to 10 on an invalid value; capped at 60.
+          schema:
+            type: integer
+            default: 10
+            maximum: 60
+        - name: match_spec
+          in: query
+          required: false
+          description: >
+            `display` only. Adds the return value, the return value or exception, or the
+            calling function to the events.
+          schema:
+            type: string
+            enum: [return_trace, exception_trace, caller]
+      responses:
+        "200":
+          description: The session ended; `ended_by` says why.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TraceResult"
+        "400":
+          description: A required parameter is missing, or one has a value that isn't accepted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    enum:
+                      - missing module
+                      - missing function
+                      - invalid tool
+                      - invalid arity
+                      - invalid match_spec
+        "403":
+          description: >
+            The resolver's access is `{:forbidden, _}`, lacks `:start_trace`, or lacks
+            `:inspect_state` for the `display` tool. `reason` names the missing action.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: forbidden
+                  reason:
+                    type: string
+        "404":
+          description: >
+            `node` didn't match a visible node, the node hasn't loaded `module`, or the module
+            has no such function with that arity.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    enum: [unknown node, unknown module, unknown function]
+        "409":
+          description: Another trace session is running. Try again once it ends.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: trace already running
+                  reason:
+                    type: string
+        "502":
+          $ref: "#/components/responses/NodeUnreachable"
+
+  /trace/functions:
+    get:
+      tags: [trace]
+      summary: The functions of one loaded module
+      operationId: getTraceFunctions
+      parameters:
+        - $ref: "#/components/parameters/node"
+        - name: module
+          in: query
+          required: true
+          description: >
+            A module loaded on the node, written as Elixir prints it. `MyApp.Worker`,
+            `Elixir.MyApp.Worker`, `:lists` and `lists` are all accepted.
+          schema:
+            type: string
+            example: "MyApp.Worker"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  node:
+                    type: string
+                  module:
+                    type: string
+                  functions:
+                    type: array
+                    description: "`name/arity`, sorted."
+                    items:
+                      type: string
+                    example: ["handle_call/3", "init/1"]
+        "400":
+          description: The `module` query parameter is required and wasn't given.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: missing module
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "`node` didn't match a visible node, or the node hasn't loaded `module`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    enum: [unknown node, unknown module]
+        "502":
+          $ref: "#/components/responses/NodeUnreachable"

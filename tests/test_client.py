@@ -97,6 +97,90 @@ async def test_a_long_non_json_error_body_is_cut_short():
     assert len(str(excinfo.value)) < 400
 
 
+async def test_trace_function_posts_its_parameters_in_the_query_string():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["path"] = request.url.path
+        seen["params"] = dict(request.url.params)
+        seen["body"] = request.content
+        return httpx.Response(200, json={"ended_by": "max_messages", "calls": 3})
+
+    client = make_client(handler)
+
+    result = await client.trace_function(
+        "MyApp.Worker", "handle_call", node="app@host", arity=3, tool="duration", max_messages=6
+    )
+
+    assert result == {"ended_by": "max_messages", "calls": 3}
+    assert seen["method"] == "POST"
+    assert seen["path"] == "/observer/api/trace"
+    assert seen["body"] == b""
+    assert seen["params"] == {
+        "node": "app@host",
+        "module": "MyApp.Worker",
+        "function": "handle_call",
+        "arity": "3",
+        "tool": "duration",
+        "max_messages": "6",
+    }
+
+
+@pytest.mark.parametrize(
+    ("client_timeout", "timeout_seconds", "expected"),
+    [
+        (10.0, None, 20.0),  # the API's default session timeout, plus the margin
+        (10.0, 30, 40.0),
+        (10.0, 600, 70.0),  # the API caps a session at 60 seconds
+        (10.0, 0, 20.0),  # invalid values fall back to the API's default
+        (10.0, "abc", 20.0),
+        (120.0, 5, 120.0),  # a longer configured timeout is kept
+    ],
+)
+def test_a_trace_waits_for_its_session_timeout_plus_a_margin(
+    client_timeout, timeout_seconds, expected
+):
+    client = ObserverApiClient("http://localhost:4000/observer/api", timeout=client_timeout)
+
+    assert client._trace_request_timeout(timeout_seconds) == expected
+
+
+async def test_trace_function_overrides_the_request_timeout_and_other_calls_do_not():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen[request.method] = request.extensions["timeout"]["read"]
+        return httpx.Response(200, json={})
+
+    client = ObserverApiClient("http://localhost:4000/observer/api", timeout=7.0)
+    client._client = httpx.AsyncClient(
+        base_url=client.base_url, timeout=7.0, transport=httpx.MockTransport(handler)
+    )
+
+    await client.trace_function("MyApp.Worker", "run", timeout_seconds=30)
+    await client.get_trace()
+
+    assert seen["POST"] == 40.0
+    assert seen["GET"] == 7.0
+
+
+async def test_a_409_from_a_running_session_keeps_its_reason():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409, json={"error": "trace already running", "reason": "one session at a time"}
+        )
+
+    client = make_client(handler)
+
+    with pytest.raises(ObserverApiError) as excinfo:
+        await client.trace_function("MyApp.Worker", "run")
+
+    assert excinfo.value.status_code == 409
+    assert "trace already running" in str(excinfo.value)
+    assert "one session at a time" in str(excinfo.value)
+
+
 async def test_a_transport_failure_raises_observer_api_error_naming_the_host():
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused")
