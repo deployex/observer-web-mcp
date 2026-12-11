@@ -96,7 +96,9 @@ components:
                 type: string
                 example: forbidden
     NoDumpLoaded:
-      description: No crash dump is loaded. Load one with `POST /crashdump/load`.
+      description: >
+        No crash dump is loaded. Load one with `POST /crashdump/load`, or wait for the one
+        that is being loaded.
       content:
         application/json:
           schema:
@@ -105,6 +107,10 @@ components:
               error:
                 type: string
                 example: no dump loaded
+              loaded:
+                allOf:
+                  - $ref: "#/components/schemas/CrashDumpLoaded"
+                description: Only present while a dump is being loaded.
               hint:
                 type: string
     UnknownNode:
@@ -1252,7 +1258,9 @@ paths:
         Loads a dump `GET /crashdump` lists and answers once the parser is done, or after
         `timeout_seconds` when it is still at work. One dump is loaded at a time, on the node
         the API is mounted on, shared with the dashboard's Crashdump page: loading another
-        replaces it for everyone. Parameters are read from the query string, and from a JSON
+        replaces it for everyone. A request for the dump that is already being loaded waits
+        for that load rather than starting another, so sending it again is how to keep
+        waiting after a `202`. Parameters are read from the query string, and from a JSON
         body when the host's pipeline has parsed one.
 
 
@@ -1291,8 +1299,8 @@ paths:
                         enum: [loaded]
         "202":
           description: >
-            The parser is still at work after `timeout_seconds`. `GET /crashdump` reports when
-            the dump is loaded.
+            The parser is still at work after `timeout_seconds`. The same request sent again
+            keeps waiting, and `GET /crashdump` reports when the dump is loaded.
           content:
             application/json:
               schema:
