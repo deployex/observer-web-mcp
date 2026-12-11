@@ -167,6 +167,114 @@ async def test_trace_function_overrides_the_request_timeout_and_other_calls_do_n
     assert seen["GET"] == 7.0
 
 
+async def test_load_crashdump_posts_its_path_in_the_query_string():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["path"] = request.url.path
+        seen["params"] = dict(request.url.params)
+        seen["body"] = request.content
+        return httpx.Response(200, json={"status": "loaded", "slogan": "Kernel pid terminated"})
+
+    client = make_client(handler)
+
+    result = await client.load_crashdump("/var/lib/app/crash_dumps/app-1.dump")
+
+    assert result == {"status": "loaded", "slogan": "Kernel pid terminated"}
+    assert seen["method"] == "POST"
+    assert seen["path"] == "/observer/api/crashdump/load"
+    assert seen["body"] == b""
+    assert seen["params"] == {"path": "/var/lib/app/crash_dumps/app-1.dump"}
+
+
+async def test_load_crashdump_returns_a_dump_that_is_still_loading():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(202, json={"status": "loading", "percent": 40})
+
+    client = make_client(handler)
+
+    assert await client.load_crashdump("/dumps/app-1.dump") == {"status": "loading", "percent": 40}
+
+
+@pytest.mark.parametrize(
+    ("timeout_seconds", "expected"),
+    [(None, 40.0), (60, 70.0), (500, 130.0), ("nope", 40.0), (0, 40.0)],
+)
+async def test_load_crashdump_waits_for_the_parser_plus_a_margin(timeout_seconds, expected):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["timeout"] = request.extensions["timeout"]["read"]
+        return httpx.Response(200, json={})
+
+    client = ObserverApiClient("http://localhost:4000/observer/api", timeout=7.0)
+    client._client = httpx.AsyncClient(
+        base_url=client.base_url, timeout=7.0, transport=httpx.MockTransport(handler)
+    )
+
+    await client.load_crashdump("/dumps/app-1.dump", timeout_seconds=timeout_seconds)
+
+    assert seen["timeout"] == expected
+
+
+async def test_the_crashdump_read_tools_send_their_parameters():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, dict(request.url.params)))
+        return httpx.Response(200, json={})
+
+    client = make_client(handler)
+
+    await client.get_crashdump_info()
+    await client.get_crashdump_processes(sort_by="message_queue_len", limit=5, search="worker")
+    await client.get_crashdump_process("<0.42.0>")
+
+    assert seen == [
+        ("GET", "/observer/api/crashdump/info", {}),
+        (
+            "GET",
+            "/observer/api/crashdump/processes",
+            {"sort_by": "message_queue_len", "limit": "5", "search": "worker"},
+        ),
+        ("GET", "/observer/api/crashdump/process", {"pid": "<0.42.0>"}),
+    ]
+
+
+async def test_a_409_without_a_loaded_dump_keeps_its_error():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(409, json={"error": "no dump loaded", "hint": "load one"})
+
+    client = make_client(handler)
+
+    with pytest.raises(ObserverApiError) as excinfo:
+        await client.get_crashdump_info()
+
+    assert excinfo.value.status_code == 409
+    assert "no dump loaded" in str(excinfo.value)
+    assert "load one" in str(excinfo.value)
+
+
+async def test_a_409_while_a_dump_is_being_loaded_says_to_wait():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={
+                "error": "no dump loaded",
+                "loaded": {"status": "loading", "path": "/dumps/app-1.dump", "percent": 40},
+                "hint": "A dump is being loaded. POST /crashdump/load with the same path waits.",
+            },
+        )
+
+    client = make_client(handler)
+
+    with pytest.raises(ObserverApiError) as excinfo:
+        await client.get_crashdump_processes()
+
+    assert "A dump is being loaded" in str(excinfo.value)
+
+
 async def test_a_409_from_a_running_session_keeps_its_reason():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(

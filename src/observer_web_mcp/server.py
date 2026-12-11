@@ -4,8 +4,9 @@ Exposes every resource of `Observer.Web.Api`
 (https://github.com/deployex/observer_web/blob/main/lib/web/api.ex) as an MCP tool, one to
 one - process ranking and detail, ETS/Mnesia tables, network, logs, metrics, running
 applications, their supervision trees and crash dumps for any node the API's host can see.
-Every tool only reads, except `trace_function`, which starts a bounded trace session and is
-refused unless the credential's access allows tracing.
+Every tool only reads, except two that are refused unless the credential's access allows
+them: `trace_function`, which starts a bounded trace session, and `load_crashdump`, which
+parses a crash dump on the API's host.
 
 Configuration is through environment variables, read once at startup:
 
@@ -232,8 +233,64 @@ async def get_crashdump() -> dict:
     first - unlike every other tool here, this never takes a `node` argument: dumps are only
     ever read from the host the API is mounted on, never fetched from a remote node.
     `configured: false` with an empty `dumps` list means no directory is configured, the
-    feature's off state rather than an error; the `hint` says which setting turns it on."""
+    feature's off state rather than an error; the `hint` says which setting turns it on.
+    `loaded` says which dump is loaded or being loaded (`status` is "idle", "loading" or
+    "loaded"); it is absent on an Observer Web release without the crash dump tools below."""
     return await _get_client().get_crashdump()
+
+
+@mcp.tool()
+async def load_crashdump(path: str, timeout_seconds: int | None = None) -> dict:
+    """Parses one of the dumps `get_crashdump` lists, so the three tools below can read it.
+    `path` is a dump's `path` exactly as listed, never a free path. One dump is loaded at a
+    time on the API's host, shared with the dashboard's Crashdump page: loading another
+    replaces it for everyone, so check `get_crashdump`'s `loaded` first and skip this when
+    the dump you want is already there. Returns the dump's general information with
+    `status: "loaded"`, or `status: "loading"` with a `percent` when the parser is still at
+    work after `timeout_seconds` (default 30, at most 120) - then call this again with the
+    same `path`, which waits for the load under way instead of starting another, or poll
+    `get_crashdump` until `loaded.status` is "loaded". A 409 means another dump is being
+    loaded. Needs the `:load_crashdump` access action; a read-only credential gets a 403 and
+    can still read a dump someone else loaded."""
+    return await _get_client().load_crashdump(path, timeout_seconds)
+
+
+@mcp.tool()
+async def get_crashdump_info() -> dict:
+    """Why and when the node of the loaded dump crashed: `slogan` is the reason the VM gave,
+    `created` the time, `node_name` the node, and `num_procs`, `num_ets`, `num_timers`,
+    `num_atoms` and `mem_tot` (bytes) what it held - the counts are strings, as the dump has
+    them. Start here: the slogan alone often names the cause (a memory allocation that
+    failed, a full atom table, a kernel process that died). A 409 means no dump is loaded:
+    its message says whether to call `load_crashdump` first or to wait for the dump that is
+    being loaded. The same goes for the two tools below."""
+    return await _get_client().get_crashdump_info()
+
+
+@mcp.tool()
+async def get_crashdump_processes(
+    sort_by: str | None = None,
+    limit: int | None = None,
+    search: str | None = None,
+) -> dict:
+    """The processes of the loaded dump at the moment of the crash, ranked by `sort_by`:
+    "memory" (default), "reductions" or "message_queue_len". For a node that ran out of
+    memory, look at the top by memory and by message_queue_len: one process with a queue
+    of millions is the usual finding. `limit` defaults to 50, at most 1000. `search` keeps
+    the processes whose name or pid contains it, whatever the case; `total` counts every
+    process of the dump and `matched` the ones `search` kept. A 409 means no dump is loaded."""
+    return await _get_client().get_crashdump_processes(sort_by, limit, search)
+
+
+@mcp.tool()
+async def get_crashdump_process(pid: str) -> dict:
+    """One process of the loaded dump, by a `pid` from `get_crashdump_processes`
+    ("<0.123.0>"): what it was (state, current function, memory, links, monitors) and, when
+    the credential has the `:inspect_state` access action, what it held (`int_state`, `dict`,
+    `msg_q`, `last_calls`, `stack_dump`). That is production data - it can hold credentials
+    and user records. Without `:inspect_state` those fields are left out and `state_hidden`
+    is true. A 404 means the dump has no such process, a 409 that no dump is loaded."""
+    return await _get_client().get_crashdump_process(pid)
 
 
 # ---------------------------------------------------------------------------

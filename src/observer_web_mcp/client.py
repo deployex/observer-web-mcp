@@ -19,6 +19,11 @@ _TRACE_TIMEOUT_MARGIN = 10.0
 _DEFAULT_TRACE_TIMEOUT_SECONDS = 10
 _MAX_TRACE_TIMEOUT_SECONDS = 60
 
+# Loading a crash dump blocks until the parser is done or its own timeout passes, the same way.
+_LOAD_TIMEOUT_MARGIN = 10.0
+_DEFAULT_LOAD_TIMEOUT_SECONDS = 30
+_MAX_LOAD_TIMEOUT_SECONDS = 120
+
 
 class ObserverApiError(Exception):
     """A non-2xx response from the API, or a transport failure reaching it."""
@@ -163,6 +168,37 @@ class ObserverApiClient:
     async def get_crashdump(self) -> dict:
         return await self._request("/crashdump")
 
+    async def load_crashdump(self, path: str, timeout_seconds: int | None = None) -> dict:
+        # In the query string, as for a trace: it works whether or not the host's pipeline
+        # parses a JSON body.
+        return await self._request(
+            "/crashdump/load",
+            {"path": path, "timeout_seconds": timeout_seconds},
+            method="POST",
+            timeout=self._blocking_request_timeout(
+                timeout_seconds,
+                _DEFAULT_LOAD_TIMEOUT_SECONDS,
+                _MAX_LOAD_TIMEOUT_SECONDS,
+                _LOAD_TIMEOUT_MARGIN,
+            ),
+        )
+
+    async def get_crashdump_info(self) -> dict:
+        return await self._request("/crashdump/info")
+
+    async def get_crashdump_processes(
+        self,
+        sort_by: str | None = None,
+        limit: int | None = None,
+        search: str | None = None,
+    ) -> dict:
+        return await self._request(
+            "/crashdump/processes", {"sort_by": sort_by, "limit": limit, "search": search}
+        )
+
+    async def get_crashdump_process(self, pid: str) -> dict:
+        return await self._request("/crashdump/process", {"pid": pid})
+
     # -- Tracing ----------------------------------------------------------------
 
     async def get_trace(self) -> dict:
@@ -201,18 +237,29 @@ class ObserverApiClient:
         )
 
     def _trace_request_timeout(self, timeout_seconds: int | None) -> float:
-        """How long to wait for a trace's response: the session's timeout, as the API will
-        bound it, plus a margin - or the configured timeout when that is longer."""
+        return self._blocking_request_timeout(
+            timeout_seconds,
+            _DEFAULT_TRACE_TIMEOUT_SECONDS,
+            _MAX_TRACE_TIMEOUT_SECONDS,
+            _TRACE_TIMEOUT_MARGIN,
+        )
+
+    def _blocking_request_timeout(
+        self, timeout_seconds: int | None, default: int, maximum: int, margin: float
+    ) -> float:
+        """How long to wait for the response of a request that blocks on the API's side: its
+        own timeout, as the API will bound it, plus a margin - or the configured timeout when
+        that is longer."""
         try:
-            session = int(timeout_seconds) if timeout_seconds is not None else 0
+            seconds = int(timeout_seconds) if timeout_seconds is not None else 0
         except (TypeError, ValueError):
-            session = 0
+            seconds = 0
 
-        if session <= 0:
-            session = _DEFAULT_TRACE_TIMEOUT_SECONDS
+        if seconds <= 0:
+            seconds = default
 
-        session = min(session, _MAX_TRACE_TIMEOUT_SECONDS)
-        return max(self._timeout, session + _TRACE_TIMEOUT_MARGIN)
+        seconds = min(seconds, maximum)
+        return max(self._timeout, seconds + margin)
 
 
 def _error_detail(response: httpx.Response) -> str:
@@ -221,6 +268,10 @@ def _error_detail(response: httpx.Response) -> str:
         detail = payload.get("error", response.text)
         if payload.get("reason"):
             detail = f"{detail}: {payload['reason']}"
+        # A hint says what to do next, e.g. to wait for the dump that is being loaded
+        # instead of loading one.
+        if payload.get("hint"):
+            detail = f"{detail} ({payload['hint']})"
     except (ValueError, AttributeError, TypeError):
         # A route the mount doesn't have answers with the host application's own error
         # page, which can be a large HTML document - keep only its start.

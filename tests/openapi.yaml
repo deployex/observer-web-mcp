@@ -95,6 +95,24 @@ components:
               error:
                 type: string
                 example: forbidden
+    NoDumpLoaded:
+      description: >
+        No crash dump is loaded. Load one with `POST /crashdump/load`, or wait for the one
+        that is being loaded.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: string
+                example: no dump loaded
+              loaded:
+                allOf:
+                  - $ref: "#/components/schemas/CrashDumpLoaded"
+                description: Only present while a dump is being loaded.
+              hint:
+                type: string
     UnknownNode:
       description: The `node` query parameter didn't match a visible node.
       content:
@@ -503,6 +521,77 @@ components:
           type: object
         measurements:
           type: object
+    CrashDumpLoaded:
+      type: object
+      description: The dump that is loaded or being loaded on the node the API is mounted on.
+      properties:
+        status:
+          type: string
+          enum: [idle, loading, loaded]
+        path:
+          type: string
+          description: Absent when `status` is `idle`.
+        percent:
+          type: integer
+          description: Only present when `status` is `loading`.
+    CrashDumpError:
+      type: object
+      properties:
+        error:
+          type: string
+        reason:
+          type: string
+    CrashDumpInfo:
+      type: object
+      description: The parser reports the counts as strings, as the dump has them.
+      properties:
+        path:
+          type: string
+        slogan:
+          type: string
+          description: Why the node crashed.
+        created:
+          type: string
+          description: When the dump was written.
+        node_name:
+          type: string
+        system_vsn:
+          type: string
+        num_procs:
+          type: string
+        num_ets:
+          type: string
+        num_timers:
+          type: string
+        num_atoms:
+          type: string
+        mem_tot:
+          type: string
+          description: Bytes.
+      additionalProperties: true
+    CrashDumpProcess:
+      type: object
+      properties:
+        pid:
+          type: string
+          example: "<0.123.0>"
+        name:
+          type: string
+          nullable: true
+        state:
+          type: string
+        current_function:
+          type: string
+          nullable: true
+        message_queue_len:
+          type: integer
+        reductions:
+          type: integer
+        memory:
+          type: integer
+          description: Bytes.
+        stack_heap:
+          type: integer
     CrashDump:
       type: object
       properties:
@@ -1150,11 +1239,243 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/CrashDump"
+                  loaded:
+                    allOf:
+                      - $ref: "#/components/schemas/CrashDumpLoaded"
+                    description: >
+                      Absent before 1.3.1, where the `/crashdump/*` paths do not exist either.
                   hint:
                     type: string
                     description: Only present when `configured` is false.
         "403":
           $ref: "#/components/responses/Forbidden"
+
+  /crashdump/load:
+    post:
+      tags: [crashdump]
+      summary: Parse one of the listed crash dumps
+      description: >
+        Loads a dump `GET /crashdump` lists and answers once the parser is done, or after
+        `timeout_seconds` when it is still at work. One dump is loaded at a time, on the node
+        the API is mounted on, shared with the dashboard's Crashdump page: loading another
+        replaces it for everyone. A request for the dump that is already being loaded waits
+        for that load rather than starting another, so sending it again is how to keep
+        waiting after a `202`. Parameters are read from the query string, and from a JSON
+        body when the host's pipeline has parsed one.
+
+
+        It needs the `:load_crashdump` access action, so `:read_only` access is refused.
+      operationId: postCrashdumpLoad
+      parameters:
+        - name: path
+          in: query
+          required: true
+          description: A `path` from `GET /crashdump`, exactly as listed.
+          schema:
+            type: string
+            example: "/var/log/my_app/crashdumps/erl_crash.dump"
+        - name: timeout_seconds
+          in: query
+          required: false
+          description: >
+            How long the request waits for the parser. Falls back to 30 on an invalid value;
+            capped at 120.
+          schema:
+            type: integer
+            default: 30
+            maximum: 120
+      responses:
+        "200":
+          description: The dump is loaded.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/CrashDumpInfo"
+                  - type: object
+                    properties:
+                      status:
+                        type: string
+                        enum: [loaded]
+        "202":
+          description: >
+            The parser is still at work after `timeout_seconds`. The same request sent again
+            keeps waiting, and `GET /crashdump` reports when the dump is loaded.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [loading]
+                  path:
+                    type: string
+                  percent:
+                    type: integer
+                  hint:
+                    type: string
+        "400":
+          description: The `path` parameter is missing.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrashDumpError"
+        "403":
+          description: >
+            The resolver's access check returned `{:forbidden, _}`, or the access level has no
+            `:load_crashdump` action.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrashDumpError"
+        "404":
+          description: The `path` is not one `GET /crashdump` lists.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrashDumpError"
+        "409":
+          description: Another dump is being loaded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrashDumpError"
+        "422":
+          description: The parser did not finish reading the file.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrashDumpError"
+        "501":
+          description: The node has no `:observer` application, so no dump can be parsed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrashDumpError"
+
+  /crashdump/info:
+    get:
+      tags: [crashdump]
+      summary: Why and when the node of the loaded dump crashed
+      operationId: getCrashdumpInfo
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrashDumpInfo"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/NoDumpLoaded"
+
+  /crashdump/processes:
+    get:
+      tags: [crashdump]
+      summary: The processes of the loaded dump, ranked
+      operationId: getCrashdumpProcesses
+      parameters:
+        - name: sort_by
+          in: query
+          required: false
+          description: Falls back to `memory` on an invalid value.
+          schema:
+            type: string
+            enum: [memory, reductions, message_queue_len]
+            default: memory
+        - $ref: "#/components/parameters/limit"
+        - name: search
+          in: query
+          required: false
+          description: Keeps the processes whose name or pid contains it, whatever the case.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path:
+                    type: string
+                  sort_by:
+                    type: string
+                  total:
+                    type: integer
+                    description: Every process of the dump.
+                  matched:
+                    type: integer
+                    description: The processes `search` kept, before `limit`.
+                  processes:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CrashDumpProcess"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/NoDumpLoaded"
+
+  /crashdump/process:
+    get:
+      tags: [crashdump]
+      summary: One process of the loaded dump
+      description: >
+        What the process held - its internal state, dictionary, messages, last calls and
+        stack - is only returned with the `:inspect_state` access action. Without it those
+        fields are left out and `state_hidden` is `true`.
+      operationId: getCrashdumpProcess
+      parameters:
+        - name: pid
+          in: query
+          required: true
+          description: >
+            A `pid` from `GET /crashdump/processes`. `<0.123.0>`, `#PID<0.123.0>` and
+            `0.123.0` are all accepted.
+          schema:
+            type: string
+            example: "<0.123.0>"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                description: >
+                  The fields the parser knows of the process, each a string or an integer;
+                  the ones it has no value for are left out.
+                properties:
+                  pid:
+                    type: string
+                  name:
+                    type: string
+                  state:
+                    type: string
+                  memory:
+                    type: integer
+                  state_hidden:
+                    type: boolean
+                additionalProperties: true
+        "400":
+          description: The `pid` parameter is missing or malformed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrashDumpError"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: The dump has no such process.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrashDumpError"
+        "409":
+          $ref: "#/components/responses/NoDumpLoaded"
 
   /trace:
     get:
