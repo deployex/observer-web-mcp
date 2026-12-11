@@ -109,6 +109,10 @@ echoes the value.
 | `get_metrics` | `GET /metrics` | No - lists across every service in the cluster |
 | `get_metrics_data` | `GET /metrics/data` | No - its `node` argument is a `service` value from `get_metrics`, not a cluster node |
 | `get_crashdump` | `GET /crashdump` | No - always the API's own host |
+| `load_crashdump` | `POST /crashdump/load` | No - parsed on the API's own host |
+| `get_crashdump_info` | `GET /crashdump/info` | No - the loaded dump |
+| `get_crashdump_processes` | `GET /crashdump/processes` | No - the loaded dump |
+| `get_crashdump_process` | `GET /crashdump/process` | No - the loaded dump |
 | `get_trace` | `GET /trace` | No - the tracer runs on the API's own host |
 | `get_trace_functions` | `GET /trace/functions` | Yes |
 | `trace_function` | `POST /trace` | Yes |
@@ -120,6 +124,33 @@ The OpenAPI document remains the source of truth for the HTTP shape underneath.
 `get_process`, `get_apps_tree` and the `sort_by`/`limit` arguments of `get_ets` need an
 Observer Web release whose `get_index` lists `process` under `endpoints`.
 Against an older release the two tools fail with a 404 and `get_ets` returns every table.
+
+## Crash dumps
+
+Reading a dump takes three steps, because the API parses one dump at a time:
+
+1. `get_crashdump` lists the dumps on the API's host and says which one is loaded.
+2. `load_crashdump` parses one of them, by its listed `path`. It waits for the parser up to
+   `timeout_seconds` (default 30, at most 120); a dump that takes longer answers with
+   `status: "loading"`, and `get_crashdump` reports when it is done.
+3. `get_crashdump_info` says why and when the node crashed, `get_crashdump_processes` ranks
+   its processes, and `get_crashdump_process` returns one of them.
+
+What an agent may do is decided by Observer Web, as for tracing:
+
+- `load_crashdump` needs the `:load_crashdump` access action. With `:read_only` access it is
+  refused with a 403; the three read tools still work on a dump someone else loaded, on the
+  dashboard's Crashdump page or through this server.
+- What a dumped process held - its internal state, dictionary, messages, last calls and
+  stack - is only returned to a credential with `:inspect_state`. Without it
+  `get_crashdump_process` leaves those fields out and sets `state_hidden`. A crash dump holds
+  whatever the node had in memory, credentials and user records included.
+- One dump is loaded at a time, shared with the dashboard: loading another replaces it for
+  everyone looking at the page.
+
+`load_crashdump` is a `POST`, so the same CSRF note as for `trace_function` below applies.
+The four tools need an Observer Web release whose `get_crashdump` answers with a `loaded`
+field; against an older release they fail with a 404.
 
 ## Tracing
 
@@ -147,7 +178,7 @@ The three trace tools need an Observer Web release whose `get_index` lists `trac
 
 ## What this does not do (yet)
 
-- **No other write operations.** Apart from `trace_function`, the JSON API is read-only:
+- **No other write operations.** Apart from `trace_function` and `load_crashdump`, the JSON API is read-only:
   nothing here kills a process, sends a message or changes configuration.
 - **No cross-node aggregation.** Each per-node tool still takes one `node` at a time, the same
   as the HTTP API.

@@ -24,11 +24,11 @@ SPEC = yaml.safe_load(pathlib.Path(__file__).with_name("openapi.yaml").read_text
 ARGUMENT_NAMES = {"from": "from_minutes"}
 
 # Operations whose tool is not named after the operationId.
-TOOL_NAMES = {"postTrace": "trace_function"}
+TOOL_NAMES = {"postTrace": "trace_function", "postCrashdumpLoad": "load_crashdump"}
 
 # The only operations that are not a GET. Anything else that shows up needs a decision here
 # before it gets a tool: every other tool is read-only.
-WRITE_OPERATIONS = {("post", "/trace")}
+WRITE_OPERATIONS = {("post", "/trace"), ("post", "/crashdump/load")}
 
 
 def tool_name(operation_id: str) -> str:
