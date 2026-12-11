@@ -51,7 +51,16 @@ class ObserverApiClient:
         if auth_header_value:
             headers[auth_header_name or "Authorization"] = auth_header_value
         self._timeout = timeout
-        self._client = httpx.AsyncClient(base_url=self.base_url, headers=headers, timeout=timeout)
+        # No connection is kept for the next request. A web server that answers with its own
+        # error page (a CSRF rejection, an exception in the host's pipeline) closes the
+        # connection afterwards without saying so, and a request reusing it fails. Tool calls
+        # are seconds apart at best, so a new connection each time costs little.
+        self._client = httpx.AsyncClient(
+            base_url=self.base_url,
+            headers=headers,
+            timeout=timeout,
+            limits=httpx.Limits(max_keepalive_connections=0),
+        )
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -71,8 +80,11 @@ class ObserverApiClient:
         try:
             response = await self._client.request(method, path, params=params, **options)
         except httpx.TransportError as exc:
+            # Some transport errors carry no message of their own (a dropped connection is a
+            # bare ReadError), so the kind of error is always named.
             raise ObserverApiError(
-                f"{self.base_url} is unreachable: {exc}", host=self.base_url
+                f"{self.base_url} is unreachable: {type(exc).__name__}: {exc}".rstrip(": "),
+                host=self.base_url,
             ) from exc
 
         if response.status_code >= 400:

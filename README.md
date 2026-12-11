@@ -137,6 +137,11 @@ Whether an agent may use it is decided by Observer Web, not by this server:
 - One session runs at a time, shared with the dashboard's Tracing and Profiling pages.
   A second request gets a 409 until the first ends.
 
+`trace_function` is a `POST`, so the API has to be mounted where no CSRF token is expected.
+Behind a pipeline with CSRF protection the read tools work and `trace_function` fails with
+a 403 whose detail is the host's own error page, naming the CSRF check, where a
+refusal by Observer Web names the missing access action.
+
 The three trace tools need an Observer Web release whose `get_index` lists `trace` under
 `endpoints`; against an older release they fail with a 404.
 
