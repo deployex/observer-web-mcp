@@ -1,3 +1,5 @@
+import asyncio
+
 import httpx
 import pytest
 
@@ -280,3 +282,74 @@ async def test_the_auth_header_wins_over_an_extra_header_of_the_same_name():
     )
 
     assert client._client.headers["X-Api-Key"] == "from-auth-header"
+
+
+async def _serve(handler):
+    server = await asyncio.start_server(handler, "127.0.0.1", 0)
+    return server, f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/observer/api"
+
+
+async def test_a_request_after_an_error_page_does_not_reuse_the_closed_connection():
+    """A host's own error page (a CSRF rejection, a crash in its pipeline) is followed by the
+    server closing the connection without a `Connection: close` header."""
+    connections = 0
+
+    async def handler(reader, writer):
+        nonlocal connections
+        connections += 1
+        try:
+            while True:
+                request_line = await reader.readline()
+                if not request_line:
+                    break
+                while (await reader.readline()) not in (b"\r\n", b""):
+                    pass
+
+                if request_line.startswith(b"POST"):
+                    body = b"<html>error page</html>"
+                    writer.write(
+                        b"HTTP/1.1 403 Forbidden\r\ncontent-type: text/html\r\n"
+                        + f"content-length: {len(body)}\r\n\r\n".encode()
+                        + body
+                    )
+                    await writer.drain()
+                    break
+
+                body = b'{"status": "idle"}'
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n"
+                    + f"content-length: {len(body)}\r\n\r\n".encode()
+                    + body
+                )
+                await writer.drain()
+        finally:
+            writer.close()
+
+    server, url = await _serve(handler)
+    client = ObserverApiClient(url)
+
+    try:
+        for _ in range(5):
+            with pytest.raises(ObserverApiError) as excinfo:
+                await client.trace_function("MyApp.Worker", "run")
+
+            assert excinfo.value.status_code == 403
+            assert await client.get_trace() == {"status": "idle"}
+
+        assert connections == 10
+    finally:
+        await client.aclose()
+        server.close()
+        await server.wait_closed()
+
+
+async def test_a_transport_error_without_a_message_still_names_what_happened():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadError("")
+
+    client = make_client(handler)
+
+    with pytest.raises(ObserverApiError) as excinfo:
+        await client.get_index()
+
+    assert str(excinfo.value) == "http://localhost:4000/observer/api is unreachable: ReadError"
