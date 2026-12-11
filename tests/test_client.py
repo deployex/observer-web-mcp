@@ -253,6 +253,26 @@ async def test_a_409_without_a_loaded_dump_keeps_its_error():
 
     assert excinfo.value.status_code == 409
     assert "no dump loaded" in str(excinfo.value)
+    assert "load one" in str(excinfo.value)
+
+
+async def test_a_409_while_a_dump_is_being_loaded_says_to_wait():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={
+                "error": "no dump loaded",
+                "loaded": {"status": "loading", "path": "/dumps/app-1.dump", "percent": 40},
+                "hint": "A dump is being loaded. POST /crashdump/load with the same path waits.",
+            },
+        )
+
+    client = make_client(handler)
+
+    with pytest.raises(ObserverApiError) as excinfo:
+        await client.get_crashdump_processes()
+
+    assert "A dump is being loaded" in str(excinfo.value)
 
 
 async def test_a_409_from_a_running_session_keeps_its_reason():

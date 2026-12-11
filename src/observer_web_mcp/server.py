@@ -247,9 +247,11 @@ async def load_crashdump(path: str, timeout_seconds: int | None = None) -> dict:
     replaces it for everyone, so check `get_crashdump`'s `loaded` first and skip this when
     the dump you want is already there. Returns the dump's general information with
     `status: "loaded"`, or `status: "loading"` with a `percent` when the parser is still at
-    work after `timeout_seconds` (default 30, at most 120) - then poll `get_crashdump` until
-    `loaded.status` is "loaded". Needs the `:load_crashdump` access action; a read-only
-    credential gets a 403 and can still read a dump someone else loaded."""
+    work after `timeout_seconds` (default 30, at most 120) - then call this again with the
+    same `path`, which waits for the load under way instead of starting another, or poll
+    `get_crashdump` until `loaded.status` is "loaded". A 409 means another dump is being
+    loaded. Needs the `:load_crashdump` access action; a read-only credential gets a 403 and
+    can still read a dump someone else loaded."""
     return await _get_client().load_crashdump(path, timeout_seconds)
 
 
@@ -259,8 +261,9 @@ async def get_crashdump_info() -> dict:
     `created` the time, `node_name` the node, and `num_procs`, `num_ets`, `num_timers`,
     `num_atoms` and `mem_tot` (bytes) what it held - the counts are strings, as the dump has
     them. Start here: the slogan alone often names the cause (a memory allocation that
-    failed, a full atom table, a kernel process that died). A 409 means no dump is loaded -
-    call `load_crashdump` first."""
+    failed, a full atom table, a kernel process that died). A 409 means no dump is loaded:
+    its message says whether to call `load_crashdump` first or to wait for the dump that is
+    being loaded. The same goes for the two tools below."""
     return await _get_client().get_crashdump_info()
 
 

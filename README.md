@@ -132,7 +132,9 @@ Reading a dump takes three steps, because the API parses one dump at a time:
 1. `get_crashdump` lists the dumps on the API's host and says which one is loaded.
 2. `load_crashdump` parses one of them, by its listed `path`. It waits for the parser up to
    `timeout_seconds` (default 30, at most 120); a dump that takes longer answers with
-   `status: "loading"`, and `get_crashdump` reports when it is done.
+   `status: "loading"`. Calling it again with the same `path` keeps waiting for that load,
+   and `get_crashdump` reports when it is done. Until then the three tools below answer
+   with a 409 whose message says a dump is being loaded.
 3. `get_crashdump_info` says why and when the node crashed, `get_crashdump_processes` ranks
    its processes, and `get_crashdump_process` returns one of them.
 
@@ -178,8 +180,8 @@ The three trace tools need an Observer Web release whose `get_index` lists `trac
 
 ## What this does not do (yet)
 
-- **No other write operations.** Apart from `trace_function` and `load_crashdump`, the JSON API is read-only:
-  nothing here kills a process, sends a message or changes configuration.
+- **No other write operations.** Apart from `trace_function` and `load_crashdump`, the JSON
+  API is read-only: nothing here kills a process, sends a message or changes configuration.
 - **No cross-node aggregation.** Each per-node tool still takes one `node` at a time, the same
   as the HTTP API.
   An agent wanting, say, every node's `/system` output calls `get_index` for the node list and

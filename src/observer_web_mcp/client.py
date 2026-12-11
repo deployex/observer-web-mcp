@@ -268,6 +268,10 @@ def _error_detail(response: httpx.Response) -> str:
         detail = payload.get("error", response.text)
         if payload.get("reason"):
             detail = f"{detail}: {payload['reason']}"
+        # A hint says what to do next, e.g. to wait for the dump that is being loaded
+        # instead of loading one.
+        if payload.get("hint"):
+            detail = f"{detail} ({payload['hint']})"
     except (ValueError, AttributeError, TypeError):
         # A route the mount doesn't have answers with the host application's own error
         # page, which can be a large HTML document - keep only its start.
